@@ -1,0 +1,3120 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manók a mászókákon</title>
+<meta name="description" content="Öt plüssmanó játszik öt aranyszínű mászókán, amelyek a szabályos testek élvázai, egy havas réten.">
+<style>
+  :root {
+    --ink: #1c222a;
+    --muted: #4f5b68;
+    --pill: rgba(255, 255, 255, 0.8);
+    --line: rgba(28, 34, 42, 0.12);
+    --accent: #1f5fbf;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #dfe8f1; }
+  body {
+    color: var(--ink); overflow: hidden;
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  #scene { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; touch-action: manipulation; }
+  /* lent: lejátszás és idővonal */
+  .ctl {
+    position: fixed; left: 16px; right: 16px; bottom: 14px; max-width: 760px; margin: 0 auto;
+    display: flex; align-items: center; gap: 12px;
+    background: var(--pill); border: 1px solid var(--line); border-radius: 12px; padding: 6px 14px 6px 6px;
+    -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  }
+  .ctl button { flex: none; width: 42px; height: 38px; padding: 0; justify-content: center; background: rgba(255, 255, 255, 0.7); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .ctl input[type="range"] { flex: 1; min-width: 0; margin: 0; accent-color: var(--accent); cursor: pointer; }
+  .ctl input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+  .ctl output { flex: none; min-width: 4.2em; text-align: right; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  @media (max-width: 480px) { .ctl output { font-size: 12px; } }
+  button {
+    font: inherit; font-weight: 550; color: var(--ink);
+    background: var(--pill); border: 1px solid var(--line); border-radius: 9px;
+    padding: 7px 14px; cursor: pointer; display: inline-flex; align-items: center; gap: 7px;
+    -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  }
+  button:hover { border-color: rgba(28, 34, 42, 0.3); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button svg { width: 16px; height: 16px; fill: currentColor; }
+</style>
+</head>
+<body>
+<canvas id="scene" role="img" aria-label="Havas táj fenyőkkel és hegyekkel, előtte öt aranyszínű, élvázas mászóka, rajtuk egy-egy plüssmanó: a tetraéderen mászik, a kocka tetején üldögél, az oktaéderen lóg, a dodekaéder tetején ugrál, az ikozaéderen fél kézzel csimpaszkodik és integet. A végén leugranak, a mászókák elé sétálnak, és a kép a havon álló tetraéderre tűnik át; három manó odamegy, megfogja az alsó csúcsait, és síkba húzza szét, a kamera pedig felülről mutatja a kiterített gráfot. Utána ugyanígy sorban a kockát és az oktaédert, majd cukorbottal a dodekaédert és az ikozaédert. Végül visszatűnik a havas táj: a manók háttal állnak, a mászókák laposra nyomva fekszenek a helyükön, a háttérből pedig egy fenyő úszik mögéjük a kép közepére, és közben óriásira nő. A manók balról jobbra sorban ugrálni kezdenek, a mászókájuk pedig felrepül a fára, és dísz lesz belőle."></canvas>
+<div class="ctl">
+  <button id="play" type="button"></button>
+  <input id="seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Hol tart az animáció">
+  <output id="clock" for="seek"></output>
+</div>
+
+<script>
+/*
+ * Plüssmanók: skandináv stílusú, puha figurák 2D canvasra (a manok-pluss.html rajzolója,
+ * kiegészítve a mászókás játékhoz: tetszőleges forgáspont, szabadon elhelyezhető talpak).
+ *
+ * Minden manó ugyanazzal a rajzolóval készül, csak a leírása (spec) más.
+ * Testrészek: körte alakú test, két talp, két kar (merev, a vállnál forog),
+ * szakáll vagy copf, szemig húzott sapka (hajlítható gerincvonallal) és orr.
+ * A pose() egy időponthoz adja vissza a mozdulatot, a draw() kirajzolja.
+ *
+ * Koordináták: "manó-pont", az origó a talpak közötti talajpont, y lefelé nő.
+ */
+(function (global) {
+  'use strict';
+
+  const TAU = Math.PI * 2;
+  const INK = '#2a1a14';
+  let SHADOW = 'rgba(60, 40, 25, 0.16)';
+
+  /* ---------- színek ---------- */
+  const _mix = new Map();
+  function mix(a, b, t) {
+    const key = a + b + t;
+    let v = _mix.get(key);
+    if (!v) {
+      const A = parseInt(a.slice(1), 16), B = parseInt(b.slice(1), 16);
+      const ch = s => Math.round(((A >> s) & 255) * (1 - t) + ((B >> s) & 255) * t);
+      v = '#' + ((1 << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).slice(1);
+      _mix.set(key, v);
+    }
+    return v;
+  }
+  const light = (c, t) => mix(c, '#ffffff', t);
+  const dark = (c, t) => mix(c, INK, t);
+
+  /* ---------- geometria ---------- */
+  const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  function quadAt(p0, c, p1, t) {
+    const u = 1 - t;
+    return [u * u * p0[0] + 2 * u * t * c[0] + t * t * p1[0], u * u * p0[1] + 2 * u * t * c[1] + t * t * p1[1]];
+  }
+  const quadPts = (p0, c, p1, n) => [...Array(n + 1)].map((_, i) => quadAt(p0, c, p1, i / n));
+  function bez(p0, p1, p2, p3, t) {
+    const u = 1 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+    return [a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]];
+  }
+  function bezD(p0, p1, p2, p3, t) {
+    const u = 1 - t, a = 3 * u * u, b = 6 * u * t, c = 3 * t * t;
+    return [a * (p1[0] - p0[0]) + b * (p2[0] - p1[0]) + c * (p3[0] - p2[0]),
+            a * (p1[1] - p0[1]) + b * (p2[1] - p1[1]) + c * (p3[1] - p2[1])];
+  }
+
+  /* ---------- anyag: filc-zaj ----------
+   * Formánként kitöltve túl lassú volt, ezért vásznanként egyetlen rétegként kerül fel
+   * (texture), csak a már megrajzolt pixelekre (source-atop). */
+  let noise = null;
+  function noiseTile() {
+    if (!noise) {
+      noise = document.createElement('canvas');
+      noise.width = noise.height = 512;
+      const g = noise.getContext('2d'), img = g.createImageData(512, 512);
+      let seed = 12345;
+      const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      for (let i = 0; i < img.data.length; i += 4) {
+        const v = rnd() < 0.5 ? 255 : 0;
+        img.data[i] = img.data[i + 1] = img.data[i + 2] = v;
+        img.data[i + 3] = Math.floor(rnd() ** 2.5 * 64);
+      }
+      g.putImageData(img, 0, 0);
+    }
+    return noise;
+  }
+  // képcsempével sokkal gyorsabb, mint mintázott kitöltéssel
+  function texture(ctx, alpha = 0.55) {
+    const N = noiseTile(), W = ctx.canvas.width, H = ctx.canvas.height;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'source-atop';
+    ctx.globalAlpha = alpha;
+    for (let y = 0; y < H; y += N.height) for (let x = 0; x < W; x += N.width) ctx.drawImage(N, x, y);
+    ctx.restore();
+  }
+
+  /* ---------- rajzoló alapelemek ---------- */
+  function polyline(ctx, pts) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  }
+  // A díszítő vonalak (bordák, szálak) stílusonként egy úttá gyűlhetnek, és egyetlen stroke()-kal
+  // kerülnek fel: a sok rövid stroke() hívás volt a manók rajzolásának legdrágább része.
+  let strokeBatch = null;
+  function batchStrokes(ctx, fn) {
+    const b = strokeBatch = new Map();
+    try { fn(); } finally { strokeBatch = null; }
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    // a képen 1,5 képpontnál rövidebb szakaszok töréspontjai elmaradnak (nem látszanak, de drágák)
+    const m = ctx.getTransform(), min2 = (1.5 / (Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) || 1)) ** 2;
+    for (const [key, list] of b) {
+      const k = key.lastIndexOf('|');
+      ctx.beginPath();
+      for (const pts of list) {
+        let [lx, ly] = pts[0];
+        ctx.moveTo(lx, ly);
+        for (let i = 1; i < pts.length; i++) {
+          const [x, y] = pts[i];
+          if (i < pts.length - 1 && (x - lx) * (x - lx) + (y - ly) * (y - ly) < min2) continue;
+          ctx.lineTo(x, y); lx = x; ly = y;
+        }
+      }
+      ctx.strokeStyle = key.slice(0, k); ctx.lineWidth = +key.slice(k + 1); ctx.stroke();
+    }
+  }
+  function strokePts(ctx, pts, color, w) {
+    if (strokeBatch) {
+      const key = color + '|' + w;
+      let list = strokeBatch.get(key);
+      if (!list) strokeBatch.set(key, list = []);
+      list.push(pts);
+      return;
+    }
+    polyline(ctx, pts);
+    ctx.strokeStyle = color; ctx.lineWidth = w; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+  function gradient(ctx, color, box, o) {
+    const [cx, cy, rx, ry] = box, R = Math.max(rx, ry);
+    const g = ctx.createRadialGradient(cx - rx * 0.42, cy - ry * 0.45, R * 0.05, cx - rx * 0.12, cy - ry * 0.12, R * 1.3);
+    g.addColorStop(0, light(color, o.hi ?? 0.3));
+    g.addColorStop(0.5, color);
+    g.addColorStop(1, dark(color, o.lo ?? 0.34));
+    return g;
+  }
+  // puha vetett árnyék elmosás nélkül: néhány egyre lejjebb tolt, áttetsző réteg
+  // (a canvas shadowBlur-je túl lassú ennyi alakzathoz)
+  const SHADOW_STEPS = [[0.4, 1.3, 0.5], [0.8, 2.7, 0.34], [1.2, 4.2, 0.2]];
+  function dropShadow(ctx, build, a) {
+    ctx.save();
+    for (const [dx, dy, f] of SHADOW_STEPS) {
+      ctx.fillStyle = `rgba(45, 25, 15, ${(a * f).toFixed(3)})`;
+      ctx.translate(dx, dy); ctx.beginPath(); build(); ctx.fill(); ctx.translate(-dx, -dy);
+    }
+    ctx.restore();
+  }
+  // puha, kitöltött forma: árnyék -> színátmenet -> (vágva) díszítés és filc -> vékony, saját színű kontúr.
+  // build() csak részutakat ad hozzá, beginPath nélkül.
+  function soft(ctx, build, color, box, o = {}) {
+    if (o.shadow) dropShadow(ctx, build, o.shadow);
+    ctx.beginPath(); build(); ctx.fillStyle = gradient(ctx, color, box, o); ctx.fill();
+    if (o.deco) {
+      ctx.save();
+      ctx.beginPath(); build(); ctx.clip();
+      o.deco();
+      ctx.restore();
+    }
+    ctx.beginPath(); build();
+    ctx.lineJoin = 'round'; ctx.lineWidth = o.lw ?? 1.1; ctx.strokeStyle = dark(color, 0.5);
+    ctx.globalAlpha = 0.75; ctx.stroke(); ctx.globalAlpha = 1;
+  }
+  // körök uniója: bolyhos bojt; csak a külső körvonal látszik
+  function softBlobs(ctx, list, color, box, o = {}) {
+    const build = () => { for (const [x, y, r] of list) { ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, TAU); } };
+    if (o.shadow) dropShadow(ctx, build, o.shadow);
+    ctx.save();
+    ctx.globalAlpha = 0.75; ctx.fillStyle = dark(color, 0.5);
+    ctx.beginPath();
+    for (const [x, y, r] of list) { ctx.moveTo(x + r + 1.1, y); ctx.arc(x, y, r + 1.1, 0, TAU); }
+    ctx.fill();
+    ctx.restore();
+    ctx.beginPath(); build(); ctx.fillStyle = gradient(ctx, color, box, o); ctx.fill();
+  }
+  // elvékonyodó kapszula A-tól B-ig (kar)
+  function capsule(ctx, A, ra, B, rb) {
+    const dx = B[0] - A[0], dy = B[1] - A[1], L = Math.hypot(dx, dy) || 1;
+    const nx = -dy / L, ny = dx / L, th = Math.atan2(ny, nx);
+    ctx.moveTo(A[0] + nx * ra, A[1] + ny * ra);
+    ctx.lineTo(B[0] + nx * rb, B[1] + ny * rb);
+    ctx.arc(B[0], B[1], rb, th, th - Math.PI, true);
+    ctx.lineTo(A[0] - nx * ra, A[1] - ny * ra);
+    ctx.arc(A[0], A[1], ra, th - Math.PI, th - 2 * Math.PI, true);
+    ctx.closePath();
+  }
+  // hímzett hópihe: hat ág, mindegyiken két oldalhajtással és egy kis csúcselágazással
+  function drawFlake(ctx, [x, y], R, color) {
+    const twig = (a, r0, b, l) => {
+      const px = x + Math.cos(a) * r0, py = y + Math.sin(a) * r0;
+      ctx.moveTo(px, py); ctx.lineTo(px + Math.cos(a + b) * l, py + Math.sin(a + b) * l);
+    };
+    const build = () => {
+      for (let k = 0; k < 6; k++) {
+        const a = k * Math.PI / 3 - Math.PI / 2;
+        ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(a) * R, y + Math.sin(a) * R);
+        for (const b of [-0.85, 0.85]) { twig(a, R * 0.5, b, R * 0.4); twig(a, R * 0.8, b, R * 0.22); }
+      }
+    };
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.translate(0.4, 1.2); ctx.beginPath(); build();
+    ctx.strokeStyle = 'rgba(45, 25, 15, 0.15)'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.translate(-0.4, -1.2); ctx.beginPath(); build();
+    ctx.strokeStyle = dark(color, 0.45); ctx.globalAlpha = 0.55; ctx.lineWidth = 2; ctx.stroke();
+    ctx.globalAlpha = 1; ctx.strokeStyle = color; ctx.lineWidth = 1.1; ctx.stroke();
+    ctx.restore();
+  }
+
+  /* ---------- leírások ---------- */
+  function merge(a, b) {
+    const o = structuredClone(a);
+    for (const k in b) {
+      const v = b[k];
+      o[k] = (v && typeof v === 'object' && !Array.isArray(v) && a && a[k] && typeof a[k] === 'object') ? merge(a[k], v) : v;
+    }
+    return o;
+  }
+
+  const BASE = {
+    foot: { x: 15, w: 13, h: 7.5, color: null },
+    body: { h: 62, tw: 20, bw: 29, color: '#a4a19e' },
+    hatDrop: 10,
+    hat: {
+      style: 'felt', color: '#b8352c', accent: null, len: 110, w: 28, pw: 1.15, tilt: 0.03, bend: 0.06,
+      tipW: 1.4, sag: 6, fuzz: 0, ridges: 14, cuffH: 0, pompom: null, pomR: 9, bell: null, flake: null,
+    },
+    nose: { r: 10.5, dy: 4, color: '#e8bfb0' },
+    beard: { style: 'long', color: '#f4f2ee', len: 52, w: 25, wave: 0.7 },
+    arm: { len: 30, ra: 5.8, rb: 7.4, rest: 0.48, color: null },
+    face: null, braids: null,
+  };
+
+  const ELVES = [
+    {
+      name: 'Zúzmara',
+      desc: 'A minta nyomán: magas, bordázott szürke szőrmesapka, hosszú fehér szakáll, szürke filctest.',
+      spec: { hat: { style: 'fur', color: '#cbc8c4', len: 120, w: 29, pw: 1.25, tilt: 0, bend: 0.07, fuzz: 1.15, ridges: 19 },
+              body: { color: '#a5a29f' }, beard: { len: 56 } },
+    },
+    {
+      name: 'Csipkebogyó',
+      desc: 'Klasszikus tomte: piros filcsapka lekonyuló csúccsal, szürke test, fehér szakáll.',
+      spec: { hat: { style: 'felt', color: '#b8352c', len: 104, w: 28, pw: 1.05, tilt: 0.1, bend: 0.75 },
+              body: { color: '#8b8d92' }, beard: { len: 50 }, nose: { color: '#e9b9a9' } },
+    },
+    {
+      name: 'Fenyőke',
+      desc: 'Zöld kötött sapka feltűrt szegéllyel és fehér bojttal, egyenes ősz szakáll, zabszínű test.',
+      spec: { hat: { style: 'knit', color: '#2f6b4a', len: 90, w: 28, pw: 1.0, tilt: -0.18, bend: 0.95, cuffH: 12, pompom: '#f3efe6', pomR: 9 },
+              body: { color: '#cbb596' }, beard: { color: '#e4e1db' }, nose: { color: '#dca892' } },
+    },
+    {
+      name: 'Hópehely',
+      desc: 'Norvégmintás kötött sapka csengővel, sötétkék test, hosszú fehér szakáll.',
+      spec: { hat: { style: 'nordic', color: '#efe7d8', accent: '#b8352c', len: 98, w: 28, pw: 1.1, tilt: 0.08, bend: 0.3, cuffH: 11, bell: '#dcae4a' },
+              body: { color: '#3d4c68' }, beard: { len: 54 } },
+    },
+    {
+      name: 'Mézes',
+      desc: 'Kicsi és gömbölyű: mustársárga kötött sapka nagy bojttal, hosszú fehér szakáll, barna test.',
+      spec: { foot: { x: 14, w: 12, h: 7 }, body: { h: 50, tw: 19, bw: 28, color: '#7a5a44' }, hatDrop: 9,
+              hat: { style: 'knit', color: '#d39f36', len: 64, w: 27, pw: 0.85, tilt: 0.28, bend: 1.0, cuffH: 11, pompom: '#f2e9d8', pomR: 11.5 },
+              beard: { len: 44, w: 22 }, nose: { r: 11, color: '#e7b5a0' }, arm: { len: 25, rest: 0.55 } },
+    },
+    {
+      name: 'Málna',
+      desc: 'Szakáll helyett fonalcopfok: mályvaszínű filcsapka hópihével, pirospozsgás arc, krémszínű test.',
+      spec: { hat: { style: 'felt', color: '#cf8592', len: 94, w: 27, pw: 1.1, tilt: -0.1, bend: 0.35, flake: '#f8f2ea' },
+              body: { color: '#e6d9c8' }, foot: { color: '#b7707c' }, beard: null, nose: { color: '#eab3a3', dy: 5 },
+              face: { color: '#f2d2bd', cheeks: '#ec8f97' }, braids: { color: '#e3c27e', bow: '#cf8592' } },
+    },
+  ];
+  for (const e of ELVES) {
+    const S = e.spec = merge(BASE, e.spec);
+    if (!S.foot.color) S.foot.color = dark(S.body.color, 0.12);
+    if (!S.arm.color) S.arm.color = S.body.color;
+    S.groundY = -S.foot.h * 0.75;
+    S.hatY = S.groundY - S.body.h + S.hatDrop;
+  }
+
+  /* ---------- nézet: elfordulás (yaw) és dőlés (pitch) ----------
+   * Saját koordináták: x jobbra (szemből nézve), y lefelé (a talaj a 0), z előre (szemből a néző felé).
+   * A yaw a függőleges tengely körül forgat (0 = szemből, π = hátulról), a pitch a kamerát emeli
+   * (0 = szemmagasság, π/2 = pont felülről). A vetítés merőleges: a forma a manó saját egységeiben marad. */
+  const vadd = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  const vsub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const vmul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+  const vdot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const vnorm = a => { const L = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / L, a[1] / L, a[2] / L]; };
+  function viewOf(P) {
+    const yaw = P.yaw ?? (P.back ? Math.PI : 0), pitch = Math.max(0, Math.min(Math.PI / 2, P.pitch || 0));
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const rot = v => [v[0] * cy + v[2] * sy, v[1], -v[0] * sy + v[2] * cy];   // saját → elforgatott
+    const scr = v => [v[0], v[1] * cp + v[2] * sp];                           // elforgatott → kép (lineáris)
+    return { yaw, pitch, cy, sy, cp, sp, rot, scr, pt: p => scr(rot(p)),
+      d: [0, -sp, cp],                                                        // a néző felé (elforgatott térben)
+      depth: v => -v[1] * sp + v[2] * cp };                                   // elforgatott pont mélysége
+  }
+  // egy 3D kör vetülete ellipszis; a és b a kör két merőleges sugarának képe (konjugált félátmérők)
+  function ellAxes(a, b) {
+    const A = a[0] * a[0] + b[0] * b[0], B = a[0] * a[1] + b[0] * b[1], C = a[1] * a[1] + b[1] * b[1];
+    const tr = (A + C) / 2, q = Math.sqrt(Math.max(0, ((A - C) / 2) ** 2 + B * B));
+    return { r1: Math.sqrt(tr + q), r2: Math.sqrt(Math.max(0, tr - q)), ang: 0.5 * Math.atan2(2 * B, A - C), A, B, C };
+  }
+  // az ellipszis legtávolabbi pontja n (egység) irányban
+  function ellExt(E, n) {
+    const vx = E.A * n[0] + E.B * n[1], vy = E.B * n[0] + E.C * n[1], q = Math.sqrt(Math.max(1e-9, n[0] * vx + n[1] * vy));
+    return [vx / q, vy / q];
+  }
+  // négyszög mindig óramutató szerinti körüljárással, hogy a metszetek uniója ne lyukadjon ki
+  function quad4(ctx, a, b, c, d) {
+    const ar = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]) + (c[0] - a[0]) * (d[1] - a[1]) - (d[0] - a[0]) * (c[1] - a[1]);
+    const p = ar >= 0 ? [a, b, c, d] : [a, d, c, b];
+    ctx.moveTo(p[0][0], p[0][1]); ctx.lineTo(p[1][0], p[1][1]); ctx.lineTo(p[2][0], p[2][1]); ctx.lineTo(p[3][0], p[3][1]);
+    ctx.closePath();
+  }
+  // metszetek (ellipszisek) és a köztük lévő négyszögek uniója; ins: befelé tolás (a körvonalhoz)
+  function addSections(ctx, secs, ins = 0, scale = 1) {
+    const sh = v => { const L = Math.hypot(v[0], v[1]) * scale, f = L > ins ? (L - ins) / L * scale : 0.01; return [v[0] * f, v[1] * f]; };
+    for (const s of secs) {
+      const r1 = Math.max(0.05, s.E.r1 * scale - ins), r2 = Math.max(0.05, Math.max(s.E.r2 * scale, s.minR2 || 0) - ins);
+      ctx.moveTo(s.c[0] + r1 * Math.cos(s.E.ang), s.c[1] + r1 * Math.sin(s.E.ang));
+      ctx.ellipse(s.c[0], s.c[1], r1, r2, s.E.ang, 0, TAU);
+    }
+    for (let i = 0; i + 1 < secs.length; i++) {
+      const s = secs[i], t = secs[i + 1], k1 = sh(s.ext), k2 = sh(t.ext);
+      quad4(ctx, [s.c[0] + k1[0], s.c[1] + k1[1]], [t.c[0] + k2[0], t.c[1] + k2[1]], [t.c[0] - k2[0], t.c[1] - k2[1]], [s.c[0] - k1[0], s.c[1] - k1[1]]);
+    }
+  }
+  // puha forma metszetek uniójaként: árnyék -> körvonal (sötét kitöltés) -> befelé tolt színátmenet -> díszítés
+  function softUnion(ctx, build, color, box, o = {}) {
+    if (o.shadow) dropShadow(ctx, () => build(0), o.shadow);
+    ctx.save(); ctx.globalAlpha = 0.75; ctx.fillStyle = dark(color, 0.5);
+    ctx.beginPath(); build(0); ctx.fill();
+    ctx.restore();
+    ctx.beginPath(); build(o.lw ?? 1.1); ctx.fillStyle = gradient(ctx, color, box, o); ctx.fill();
+    if (o.deco) { ctx.save(); ctx.beginPath(); build(o.lw ?? 1.1); ctx.clip(); o.deco(); ctx.restore(); }
+  }
+
+  /* ---------- sapka: hajlított kúp ----------
+   * A gerinc a manóhoz képest oldalra konyul; mentén a gerincre merőleges körök (sugaruk elvékonyodik).
+   * Minden kör vetülete ellipszis, a sapka körvonala ezek uniója. A díszítések (bordák, minta, varrás)
+   * a kúp felszínén futnak, és ott látszanak, ahol a felszín a néző felé néz. */
+  function hatGeom(S, P, V) {
+    const H = S.hat, by = S.hatY, L = H.len, sg = H.tilt >= 0 ? 1 : -1;
+    const th = H.tilt + P.sway, a2 = th * 0.6 + P.flop * sg * 0.4, a3 = th + (H.bend + P.flop) * sg;
+    const p0 = [0, by], p1 = [0, by - L * 0.42];
+    const p2 = [Math.sin(a2) * L * 0.8, by - Math.cos(a2) * L * 0.8];
+    const p3 = [Math.sin(a3) * L, by - Math.cos(a3) * L];
+    const N = 24, secs = [];
+    let Ex = [1, 0, 0], Ez = [0, 0, 1];
+    for (let i = 0; i <= N; i++) {
+      const t = i / N, B = bez(p0, p1, p2, p3, t), D = bezD(p0, p1, p2, p3, t);
+      const T3 = vnorm([D[0], D[1], 0]);
+      // forgásmentes keret a gerinc mentén: a bordák egyenletesen futnak végig a hajláson is
+      Ex = vnorm(vsub(Ex, vmul(T3, vdot(Ex, T3))));
+      Ez = vnorm(vsub(vsub(Ez, vmul(T3, vdot(Ez, T3))), vmul(Ex, vdot(Ez, Ex))));
+      let w = H.w * Math.pow(1 - t, H.pw) + H.tipW;
+      if (H.fuzz) w += H.fuzz * Math.abs(Math.sin(Math.PI * t * H.ridges)) * (1 - t * 0.6);
+      const s3 = V.rot([B[0], B[1], 0]), Tr = V.rot(T3), exr = V.rot(Ex), ezr = V.rot(Ez);
+      const c = V.scr(s3), E = ellAxes(V.scr(vmul(exr, w)), V.scr(vmul(ezr, w)));
+      const Ts = V.scr(Tr), tl = Math.hypot(Ts[0], Ts[1]), n = tl > 1e-4 ? [-Ts[1] / tl, Ts[0] / tl] : [1, 0];
+      secs.push({ c, E, ext: ellExt(E, n), s3, Tr, exr, ezr, w, Ts: tl > 1e-4 ? [Ts[0] / tl, Ts[1] / tl] : [0, -1] });
+    }
+    for (let i = 0; i <= N; i++) {
+      const a = secs[Math.max(0, i - 1)], b = secs[Math.min(N, i + 1)];
+      secs[i].h = Math.atan2(a.w - b.w, Math.hypot(...vsub(b.s3, a.s3)) || 1);   // a kúp oldalának hajlása
+    }
+    secs[0].minR2 = H.sag;                                                       // az alja enyhén ívelt
+    const tipBehind = V.depth(secs[N].s3) < V.depth(secs[N >> 1].s3) - 3;
+    return { secs, N, tip: secs[N].c, tipBehind };
+  }
+  // felszíni pont és láthatóság: i a gerinc menti metszet, al a manóhoz kötött azimut (0 = elöl)
+  function hatPt(G, i, al, sc = 1) {
+    const s = G.secs[i], q = VIEW.scr(vadd(vmul(s.exr, Math.sin(al)), vmul(s.ezr, Math.cos(al))));
+    return [s.c[0] + q[0] * s.w * sc, s.c[1] + q[1] * s.w * sc];
+  }
+  // ugyanez folytonos gerinc menti helyzettel (t: 0 = alj, 1 = csúcs), a metszetek között interpolálva
+  function hatPtT(G, t, al, sc = 1) {
+    const f = Math.max(0, Math.min(G.N, t * G.N)), i = Math.min(G.N - 1, Math.floor(f)), r = f - i;
+    const a = hatPt(G, i, al, sc), b = hatPt(G, i + 1, al, sc);
+    return [a[0] + (b[0] - a[0]) * r, a[1] + (b[1] - a[1]) * r];
+  }
+  let VIEW = null;                                                               // a rajzolás alatt érvényes nézet
+  const vecScr = (v, k) => (k === 0 ? v[0] : v[1] * VIEW.cp + v[2] * VIEW.sp);
+  function hatVis(G, i, al) {
+    const s = G.secs[i], r = vadd(vmul(s.exr, Math.sin(al)), vmul(s.ezr, Math.cos(al)));
+    return vdot(vadd(vmul(r, Math.cos(s.h)), vmul(s.Tr, Math.sin(s.h))), VIEW.d);
+  }
+  // a metszet látható íve: [a0, a1] (full: körben látszik, null: nem látszik)
+  function hatArc(G, i) {
+    const s = G.secs[i], p = vdot(s.exr, VIEW.d) * Math.cos(s.h), q = vdot(s.ezr, VIEW.d) * Math.cos(s.h);
+    const R = Math.hypot(p, q), K = vdot(s.Tr, VIEW.d) * Math.sin(s.h), dl = Math.atan2(p, q);
+    if (K >= R - 1e-6) return { full: true, a0: dl - Math.PI, a1: dl + Math.PI };
+    if (K <= -R) return null;
+    const h = Math.acos(-K / R);
+    return { full: false, a0: dl - h, a1: dl + h };
+  }
+  const idx = (G, t) => Math.max(0, Math.min(G.N, Math.round(t * G.N)));
+  function arcPts(G, i, n = 18, sc = 1) {
+    const A = hatArc(G, i);
+    if (!A) return null;
+    const pts = [];
+    for (let k = 0; k <= n; k++) pts.push(hatPt(G, i, A.a0 + (A.a1 - A.a0) * k / n, sc));
+    return { pts, A };
+  }
+  // vonal a felszínen egy azimut mentén, csak a látható szakaszokon
+  function strokeMeridian(ctx, G, al, i0, i1, color, w, sc = 1) {
+    let run = [];
+    const flush = () => { if (run.length > 1) strokePts(ctx, run, color, w); run = []; };
+    for (let i = i0; i <= i1; i++) {
+      if (hatVis(G, i, al) > 0.02) run.push(hatPt(G, i, al, sc)); else flush();
+    }
+    flush();
+  }
+  function nordic(ctx, G, col) {
+    ctx.fillStyle = col;
+    const band = (t0, t1) => {
+      const A = hatArc(G, idx(G, (t0 + t1) / 2));
+      if (!A) return;
+      const n = 24, at0 = k => hatPtT(G, t0, A.a0 + (A.a1 - A.a0) * k / n), at1 = k => hatPtT(G, t1, A.a0 + (A.a1 - A.a0) * k / n);
+      ctx.beginPath();
+      for (let k = 0; k <= n; k++) { const p = at0(k); k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); }
+      if (A.full) {
+        ctx.closePath();
+        for (let k = 0; k <= n; k++) { const p = at1(k); k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); }
+        ctx.closePath(); ctx.fill('evenodd');
+      } else {
+        for (let k = n; k >= 0; k--) { const p = at1(k); ctx.lineTo(p[0], p[1]); }
+        ctx.fill();
+      }
+    };
+    // M fog a kerületen
+    const zig = (t0, t1, M) => {
+      const i0 = idx(G, t0), A = hatArc(G, i0);
+      if (!A) return;
+      ctx.beginPath();
+      const n = 72;
+      for (let k = 0; k <= n; k++) {
+        const al = A.a0 + (A.a1 - A.a0) * k / n, f = ((al / (TAU / M)) % 1 + 1) % 1;
+        const p = hatPtT(G, t0 + (t1 - t0) * (1 - Math.abs(2 * f - 1)), al);
+        k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]);
+      }
+      for (let k = n; k >= 0; k--) { const p = hatPtT(G, t0, A.a0 + (A.a1 - A.a0) * k / n); ctx.lineTo(p[0], p[1]); }
+      ctx.fill();
+    };
+    const dots = (t, M, r) => {
+      const i = idx(G, t);
+      ctx.beginPath();
+      for (let m = 0; m < 2 * M; m++) {
+        const al = TAU * (m + 0.5) / (2 * M), v = hatVis(G, i, al);
+        if (v < 0.12) continue;
+        const p = hatPtT(G, t, al), rr = r * (0.55 + 0.45 * Math.min(1, v));
+        ctx.moveTo(p[0] + rr, p[1]); ctx.arc(p[0], p[1], rr, 0, TAU);
+      }
+      ctx.fill();
+    };
+    band(0.13, 0.15); zig(0.165, 0.235, 12); band(0.25, 0.265);
+    dots(0.305, 9, 1.5);
+    band(0.345, 0.36); zig(0.375, 0.425, 8); band(0.44, 0.452);
+    dots(0.54, 5, 1.3); band(0.62, 0.63);
+  }
+  function drawHat(ctx, S, P, V) {
+    const H = S.hat, G = hatGeom(S, P, V), { secs, N } = G;
+    // A feltűrt szegély a sapka legalja: előbb az kerül fel, utána a kúp a szegély tetejétől felfelé.
+    // Szemből így a szegély teteje marad elöl, felülről pedig a feljebb lévő kúp takarja, és csak a pereme látszik.
+    const ic = H.cuffH ? Math.max(1, idx(G, H.cuffH / H.len)) : 0, cone = secs.slice(ic);
+    if (G.tipBehind) drawTip();                           // a csúcs tőlünk elfelé (vagy lefelé) konyul: a bojt mögötte
+    if (H.cuffH) {
+      // feltűrt szegély: rövid, kicsit vastagabb henger a sapka alján
+      const cs = secs.slice(0, ic + 1), wid = 1.06;
+      softUnion(ctx, ins => addSections(ctx, cs, ins, wid), H.color, [secs[0].c[0], secs[0].c[1] - H.cuffH * 0.4 * V.cp, H.w * wid, H.cuffH * V.cp + H.w * V.sp], {
+        shadow: 0.32, hi: 0.36,
+        deco: () => {
+          if (H.accent) {
+            const ia = Math.round(ic * 0.38), ib = Math.round(ic * 0.66), A = arcPts(G, ia, 24, wid), B = arcPts(G, ib, 24, wid);
+            if (A && B) {
+              ctx.fillStyle = H.accent; ctx.beginPath();
+              if (A.A.full) {
+                A.pts.forEach((p, k) => (k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath();
+                B.pts.forEach((p, k) => (k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath();
+                ctx.fill('evenodd');
+              } else {
+                A.pts.forEach((p, k) => (k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+                for (let k = 24; k >= 0; k--) { const p = hatPt(G, ib, A.A.a0 + (A.A.a1 - A.A.a0) * k / 24, wid); ctx.lineTo(p[0], p[1]); }
+                ctx.fill();
+              }
+            }
+          }
+          batchStrokes(ctx, () => { for (let k = 0; k < 64; k++) strokeMeridian(ctx, G, TAU * k / 64, 0, ic, 'rgba(40, 25, 20, 0.14)', 1.2, wid); });
+        },
+      });
+    }
+    const mid = secs[Math.round(N * 0.3)].c;
+    softUnion(ctx, ins => addSections(ctx, cone, ins), H.color, [mid[0], mid[1], H.w, H.len * 0.5 * V.cp + H.w * V.sp], {
+      shadow: H.cuffH ? 0 : 0.32,
+      deco: () => {
+        if (H.style === 'fur') batchStrokes(ctx, () => {
+          for (let j = 1; j < H.ridges; j++) {
+            const t = (j + 0.18 * Math.sin(j * 3.7)) / H.ridges, amp = 0.75 + 0.45 * Math.sin(j * 1.9), ph = j * 2.1;
+            if (t > 0.94) break;
+            for (const [dt, col, lw, am, dph] of [[0, 'rgba(55, 40, 30, 0.09)', 3.6, 1, 0], [0, 'rgba(55, 40, 30, 0.13)', 1.3, 1, 0], [0.34 / H.ridges, 'rgba(255, 255, 255, 0.26)', 2.8, 0.8, 0.5]]) {
+              const i = idx(G, t + dt), A = hatArc(G, i);
+              if (!A) continue;
+              const s = secs[i], pts = [];
+              for (let k = 0; k <= 16; k++) {
+                const al = A.a0 + (A.a1 - A.a0) * k / 16, p = hatPtT(G, t + dt, al);
+                const o = amp * am * (Math.sin(al * 3.5 + ph + dph) + 0.45 * Math.sin(al * 7.3 + ph * 1.7 + dph));
+                pts.push([p[0] + s.Ts[0] * o, p[1] + s.Ts[1] * o]);
+              }
+              strokePts(ctx, pts, col, lw);
+            }
+          }
+        });
+        else if (H.style === 'knit' || H.style === 'nordic') {
+          if (H.style === 'nordic') nordic(ctx, G, H.accent);
+          // 28 kötött borda a kerületen, a manóval együtt fordulnak
+          batchStrokes(ctx, () => {
+            for (let k = 0; k < 28; k++) {
+              const al = TAU * k / 28;
+              strokeMeridian(ctx, G, al, ic, N, 'rgba(40, 25, 20, 0.15)', 1.3);
+              strokeMeridian(ctx, G, al + 0.04, ic, N, 'rgba(255, 255, 255, 0.18)', 1.1);
+            }
+          });
+        } else {
+          // fényes sáv a fény felőli (bal) oldalon, és a varrás a sapka egyik oldalán
+          const shine = [];
+          for (let i = idx(G, 0.04); i <= idx(G, 0.9); i++) {
+            const s = secs[i], al = Math.atan2(-vecScr(s.exr, 0), -vecScr(s.ezr, 0));
+            if (hatVis(G, i, al) > 0.05) shine.push(hatPt(G, i, al, 0.55));
+          }
+          if (shine.length > 1) strokePts(ctx, shine, 'rgba(255, 255, 255, 0.13)', 6);
+          ctx.save(); ctx.setLineDash([2.2, 2]);
+          strokeMeridian(ctx, G, 0.24, idx(G, 0.03), idx(G, 0.96), 'rgba(40, 25, 20, 0.16)', 0.9);
+          ctx.restore();
+        }
+      },
+    });
+    if (H.flake && hatVis(G, idx(G, 0.15), 0) > 0.2) drawFlake(ctx, hatPt(G, idx(G, 0.15), 0), 8, H.flake);
+    if (!G.tipBehind) drawTip();
+    function drawTip() {
+      const [tx, ty] = G.tip;
+      if (H.pompom) {
+        const R = H.pomR, list = [[tx, ty, R * 0.72]];
+        for (let k = 0; k < 10; k++) { const a = k / 10 * TAU + 0.2; list.push([tx + Math.cos(a) * R * 0.52, ty + Math.sin(a) * R * 0.52, R * 0.42]); }
+        softBlobs(ctx, list, H.pompom, [tx, ty, R, R], { shadow: 0.22, hi: 0.4 });
+      } else if (H.bell) {
+        const s = 5.2, bx = tx, bty = ty + 2;
+        soft(ctx, () => { ctx.moveTo(bx + 1.8, bty + s * 1.35); ctx.arc(bx, bty + s * 1.35, 1.8, 0, TAU); }, dark(H.bell, 0.3), [bx, bty + s * 1.35, 2, 2]);
+        soft(ctx, () => {
+          ctx.moveTo(bx - s * 0.72, bty + s * 0.85);
+          ctx.quadraticCurveTo(bx - s * 0.8, bty - s * 0.55, bx, bty - s * 0.6);
+          ctx.quadraticCurveTo(bx + s * 0.8, bty - s * 0.55, bx + s * 0.72, bty + s * 0.85);
+          ctx.lineTo(bx + s, bty + s * 1.12); ctx.lineTo(bx - s, bty + s * 1.12); ctx.closePath();
+        }, H.bell, [bx, bty + s * 0.3, s, s], { shadow: 0.25, hi: 0.5 });
+      }
+    }
+  }
+
+  /* ---------- szakáll, copf, arc ---------- */
+  function drawBeard(ctx, S, P) {
+    const Bd = S.beard, y0 = S.hatY - 3, L = Bd.len, W = Bd.w, N = 30, Lp = [], Rp = [], prof = [];
+    for (let i = 0; i <= N; i++) {
+      const t = i / N;
+      const w = Bd.style === 'short'
+        ? W * Math.sqrt(Math.max(0, 1 - Math.pow(t, 2.6)))
+        : W * (0.9 + 0.3 * Math.sin(Math.PI * Math.min(t / 0.3, 1) / 2)) * Math.pow(1 - t, 0.9);
+      const cx = P.beard * L * Math.pow(t, 1.6), y = y0 + t * L;
+      const e = Bd.wave * Math.sin(t * 17 + 0.5) * (0.3 + 0.7 * t);
+      Lp.push([cx - w - e, y]); Rp.push([cx + w + e, y]); prof.push([cx, w, y]);
+    }
+    const build = () => {
+      ctx.moveTo(Lp[0][0], Lp[0][1]);
+      for (const p of Lp) ctx.lineTo(p[0], p[1]);
+      for (let i = N; i >= 0; i--) ctx.lineTo(Rp[i][0], Rp[i][1]);
+      ctx.closePath();
+    };
+    soft(ctx, build, Bd.color, [0, y0 + L * 0.35, W, L * 0.5], {
+      shadow: 0.24, hi: 0.4, lo: 0.24,
+      deco: () => batchStrokes(ctx, () => {
+        const M = 11;
+        for (let j = 0; j < M; j++) {
+          const off = -0.88 + 1.76 * j / (M - 1), iEnd = Math.round(N * (1 - 0.2 * Math.abs(off))), pts = [];
+          for (let i = 1; i <= iEnd; i++) {
+            const [cx, w, y] = prof[i];
+            pts.push([cx + off * w * 0.9 + 0.6 * Math.sin(i * 0.8 + j * 1.3), y]);
+          }
+          if (pts.length > 1) strokePts(ctx, pts, j % 2 ? 'rgba(255, 255, 255, 0.42)' : 'rgba(90, 65, 50, 0.13)', j % 2 ? 1.4 : 1.1);
+        }
+      }),
+    });
+  }
+  function drawBraids(ctx, S, P) {
+    const Br = S.braids, y0 = S.hatY + 1;
+    for (const s of [-1, 1]) {
+      const x0 = s * S.hat.w * 0.66, segs = [];
+      for (let k = 0; k < 5; k++) segs.push([x0 + s * k * 0.7 + P.beard * 14 * k / 4, y0 + k * 7.6]);
+      const end = segs[4];
+      // bojt a copf végén
+      soft(ctx, () => {
+        ctx.moveTo(end[0] - 3.4, end[1] + 3);
+        ctx.quadraticCurveTo(end[0] - 5.5, end[1] + 12, end[0] - 2.5, end[1] + 15);
+        ctx.lineTo(end[0] + 2.5, end[1] + 15);
+        ctx.quadraticCurveTo(end[0] + 5.5, end[1] + 12, end[0] + 3.4, end[1] + 3);
+        ctx.closePath();
+      }, Br.color, [end[0], end[1] + 9, 5, 7], { deco: () => {
+        for (let k = -2; k <= 2; k++) strokePts(ctx, [[end[0] + k * 1.2, end[1] + 6], [end[0] + k * 1.6, end[1] + 15]], dark(Br.color, 0.25), 0.7);
+      } });
+      for (let k = segs.length - 1; k >= 0; k--) {
+        const [x, y] = segs[k], rot = s * (k % 2 ? 0.55 : -0.55);
+        soft(ctx, () => { ctx.moveTo(x + Math.cos(rot) * 6.2, y + Math.sin(rot) * 6.2); ctx.ellipse(x, y, 6.2, 4.6, rot, 0, TAU); },
+          Br.color, [x, y, 6.2, 4.6], { shadow: 0.15, deco: () => {
+            for (const d of [-1.6, 0, 1.6]) strokePts(ctx, [[x - Math.cos(rot) * 5, y - Math.sin(rot) * 5 + d], [x + Math.cos(rot) * 5, y + Math.sin(rot) * 5 + d]], dark(Br.color, 0.2), 0.7);
+          } });
+      }
+      const bx = end[0], by = end[1] + 3.5;
+      soft(ctx, () => {
+        ctx.moveTo(bx, by); ctx.quadraticCurveTo(bx - 6, by - 6, bx - 8, by - 1); ctx.quadraticCurveTo(bx - 7, by + 5, bx, by); ctx.closePath();
+        ctx.moveTo(bx, by); ctx.quadraticCurveTo(bx + 6, by - 6, bx + 8, by - 1); ctx.quadraticCurveTo(bx + 7, by + 5, bx, by); ctx.closePath();
+      }, Br.bow, [bx, by, 8, 5], { shadow: 0.18 });
+      soft(ctx, () => { ctx.moveTo(bx + 2.2, by); ctx.arc(bx, by, 2.2, 0, TAU); }, Br.bow, [bx, by, 2.2, 2.2]);
+    }
+  }
+
+  /* ---------- test ---------- */
+  function bodyPath(ctx, B, y0) {
+    const h = B.h, top = y0 - h, tw = B.tw, bw = B.bw;
+    ctx.moveTo(0, top);
+    ctx.bezierCurveTo(tw * 0.95, top, bw * 0.95, top + h * 0.35, bw, top + h * 0.68);
+    ctx.bezierCurveTo(bw * 1.02, top + h * 0.93, bw * 0.6, y0, 0, y0);
+    ctx.bezierCurveTo(-bw * 0.6, y0, -bw * 1.02, top + h * 0.93, -bw, top + h * 0.68);
+    ctx.bezierCurveTo(-bw * 0.95, top + h * 0.35, -tw * 0.95, top, 0, top);
+    ctx.closePath();
+  }
+
+  // a test forgástest: a profil (a bodyPath jobb oldala) [sugár, magasság] pontokban
+  function bodyProfile(B, y0) {
+    const h = B.h, top = y0 - h, tw = B.tw, bw = B.bw, out = [];
+    const c1 = [[0, top], [tw * 0.95, top], [bw * 0.95, top + h * 0.35], [bw, top + h * 0.68]];
+    const c2 = [[bw, top + h * 0.68], [bw * 1.02, top + h * 0.93], [bw * 0.6, y0], [0, y0]];
+    for (let k = 0; k <= 8; k++) out.push(bez(...c1, k / 8));
+    for (let k = 1; k <= 8; k++) out.push(bez(...c2, k / 8));
+    return out;
+  }
+
+  /* A manó tetszőleges irányból (yaw) és magasságból (pitch). A testrészek helyét és takarását a
+   * nézet adja: a test és a sapka metszetekből épül, a talpak, karok, szakáll és orr a felszínhez
+   * kötött pontokból vetülnek; ami a néző felé van (vagy felülről nézve magasabban), az kerül előre. */
+  function draw(ctx, S, P) {
+    const F = S.foot, B = S.body, A = S.arm, y0 = S.groundY, hatY = S.hatY;
+    const V = VIEW = viewOf(P), { cy, sy, cp, sp } = V;
+    if (!P.noShadow) {
+      const rx = (F.x + F.w) * 1.05 * (1 - Math.min(0.35, P.air * 0.012));
+      ctx.fillStyle = SHADOW;
+      ctx.beginPath(); ctx.ellipse(0, 0.5, rx, Math.max(5, rx * 0.8 * sp), 0, 0, TAU); ctx.fill();
+    }
+
+    ctx.save();
+    // forgáspont (talajpont vagy pl. a kapaszkodó kéz) a nézet szerint vetítve
+    const [px, py] = V.pt([P.pivot || 0, P.pivotY || 0, 0]);
+    ctx.translate(px, py); ctx.rotate(P.rock); ctx.translate(-px, -py - P.air * cp);
+    ctx.scale((P.flipX ?? 1) / Math.sqrt(P.squash), P.squash);
+
+    // talpak: kicsit a test előtt (z = 6); ft: [x, y, forgatás, z] felülírás (ülés, lóbálás)
+    const feet = [-1, 1].map(s => {
+      const ft = s < 0 ? P.footL : P.footR, lift = s < 0 ? P.liftL : P.liftR;
+      const r3 = V.rot([ft ? ft[0] : s * F.x, ft ? ft[1] : -F.h - lift, ft && ft[3] !== undefined ? ft[3] : 6]), p = V.scr(r3);
+      return { x: p[0], y: p[1], z: r3[2], rot: s * 0.12 * cy + (ft ? ft[2] : 0) };
+    });
+    const fry = F.h * cp + F.w * 0.85 * sp;                // felülről a talpnyom kerekedik ki
+    const drawFoot = f => soft(ctx, () => { ctx.moveTo(f.x + F.w * Math.cos(f.rot), f.y + F.w * Math.sin(f.rot)); ctx.ellipse(f.x, f.y, F.w, fry, f.rot, 0, TAU); },
+      F.color, [f.x, f.y, F.w, fry], { shadow: 0.2 });
+    // karok: a test két oldalán, a test oldalsíkjában lendülnek
+    const arms = [[-1, P.armL], [1, P.armR]].map(([s, a]) => {
+      const rx = s * B.tw * 0.95, r0 = [rx, hatY + 3, 0], r1 = [rx + s * Math.sin(a) * A.len, hatY + 3 + Math.cos(a) * A.len, 0];
+      return { a: V.pt(r0), b: V.pt(r1), z: V.rot(r0)[2], zm: V.rot(vmul(vadd(r0, r1), 0.5))[2], side: s < 0 ? 'L' : 'R' };
+    });
+    const drawArm = m => {
+      // kézben tartott tárgy (held: { side, draw(ctx, kéz) }): közvetlenül a kar alá rajzoljuk
+      if (P.held && P.held.side === m.side) { ctx.save(); P.held.draw(ctx, m.b); ctx.restore(); }
+      soft(ctx, () => capsule(ctx, m.a, A.ra, m.b, A.rb), A.color,
+        [(m.a[0] + m.b[0]) / 2, (m.a[1] + m.b[1]) / 2, A.rb * 1.6, A.len * 0.55], { shadow: 0.2 });
+    };
+    const armBehind = m => m.z < -2 && sp < 0.5;          // felülről a karok a test fölött látszanak
+    const footFront = f => f.z >= 0 && sp < 0.3;          // felülről a talpak a test alatt vannak
+
+    // armsFront: felemelt kar (true = mindkettő, 'L' / 'R' = csak az egyik). Ha a kar (a közepe) közelebb van
+    // a kamerához, mint a test tengelye, legelöl van (a sapka és az orr előtt), ha messzebb, leghátul (a test mögött).
+    const armFront = m => P.armsFront === true || P.armsFront === m.side, armFar = m => m.zm < -0.5;
+    arms.filter(m => (armFront(m) && armFar(m)) || (!armFront(m) && armBehind(m))).forEach(drawArm);
+    feet.filter(f => !footFront(f)).forEach(drawFoot);
+    const prof = S._prof || (S._prof = bodyProfile(B, y0));
+    const bsecs = prof.map(([r, y]) => ({ c: [0, y * cp], E: ellAxes([r, 0], [0, r * sp]), ext: [r, 0] }));
+    softUnion(ctx, ins => addSections(ctx, bsecs, ins), B.color, [0, (y0 - B.h * 0.5) * cp, B.bw, B.h * 0.5 * cp + B.bw * sp], {});
+    if (-cy * cp > 0.05) {
+      // varrás a hát közepén: hátulról nézve látszik, a forgással vándorol
+      const pts = prof.filter(([r, y]) => y < y0 - 2 && y > y0 - B.h * 0.82).map(([r, y]) => V.pt([0, y, -r * 0.97]));
+      ctx.save(); ctx.setLineDash([2.4, 2.2]); ctx.lineCap = 'round';
+      ctx.strokeStyle = dark(B.color, 0.4); ctx.globalAlpha = 0.55 * Math.min(1, -cy * cp * 1.6); ctx.lineWidth = 1.1;
+      ctx.beginPath(); pts.forEach((p, k) => (k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.stroke();
+      ctx.restore();
+    }
+    feet.filter(footFront).forEach(drawFoot);
+    arms.filter(m => !armFront(m) && !armBehind(m)).forEach(drawArm);
+    if (S.beard && (cy > -0.15 || sp > 0.5)) {
+      // a szakáll a test elején lógó lap: oldalra fordul és elkeskenyedik, felülről rövidül és lejjebb csúszik
+      const Rb = B.tw * 0.75, ax = Math.abs(cy) < 0.22 ? (cy < 0 ? -0.22 : 0.22) : cy;
+      ctx.save();
+      ctx.transform(ax, -sy * sp, 0, cp, Rb * sy, Rb * cy * sp);
+      drawBeard(ctx, S, P);
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.translate(0, hatY * cp); ctx.rotate(P.nod); ctx.translate(0, -hatY * cp);
+    if (S.face && cy > 0.3 && sp < 0.3) {
+      const fy = hatY + 7, rx = S.hat.w * 0.72;
+      soft(ctx, () => { ctx.moveTo(rx, fy); ctx.ellipse(0, fy, rx, 12.5, 0, 0, TAU); }, S.face.color, [0, fy, rx, 12.5], { hi: 0.2 });
+      for (const s of [-1, 1]) {
+        const cx = s * 12.5, cyy = hatY + 10, g = ctx.createRadialGradient(cx, cyy, 0, cx, cyy, 6.5);
+        g.addColorStop(0, S.face.cheeks + 'cc'); g.addColorStop(1, S.face.cheeks + '00');
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cyy, 6.5, 0, TAU); ctx.fill();
+      }
+    }
+    if (S.braids && cy > 0.3 && sp < 0.3) drawBraids(ctx, S, P);
+    // orr: a test elején, a sapka pereme alatt; oldalról kiáll az arc vonalából, felülről a perem alól bújik ki
+    const N = S.nose, [nx, ny] = V.pt([0, hatY + N.dy, B.tw * 0.95 + N.r * 0.45]);
+    const drawNose = () => {
+      soft(ctx, () => { ctx.moveTo(nx + N.r, ny); ctx.arc(nx, ny, N.r, 0, TAU); }, N.color, [nx, ny, N.r, N.r], { shadow: 0.3, hi: 0.35 });
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.beginPath(); ctx.ellipse(nx - N.r * 0.35, ny - N.r * 0.4, N.r * 0.32, N.r * 0.22, -0.5, 0, TAU); ctx.fill();
+    };
+    const noseFront = cy * cp > 0.12 && sp < 0.5;
+    if (!noseFront && (cy > -0.05 || sp >= 0.5)) drawNose();   // a sapka pereme (részben) takarja
+    drawHat(ctx, S, P, V);
+    if (noseFront) drawNose();
+    ctx.restore();
+    arms.filter(m => armFront(m) && !armFar(m)).forEach(drawArm);
+
+    ctx.restore();
+  }
+
+  /* ---------- mozdulatok ---------- */
+  function pose(move, t, S) {
+    const r = S.arm.rest;
+    const P = {
+      rock: Math.sin(t * 0.9) * 0.012, pivot: 0, air: 0, squash: 1 + 0.012 * Math.sin(t * 2.2),
+      sway: Math.sin(t * 1.3) * 0.035, flop: 0, nod: Math.sin(t * 0.8) * 0.02,
+      armL: r + Math.sin(t * 1.1) * 0.04, armR: r + Math.sin(t * 1.1 + 1) * 0.04,
+      liftL: 0, liftR: 0, beard: Math.sin(t * 1.3 + 0.6) * 0.03,
+    };
+    if (move === 'wave') {
+      const w = Math.sin(t * 8);
+      P.armR = 2.3 + 0.35 * w;
+      P.rock = -0.04; P.nod = 0.06 + 0.02 * w; P.sway += 0.04 * w; P.beard += 0.03 * w;
+      P.squash = 1 + 0.015 * w;
+    } else if (move === 'waddle') {
+      const c = Math.sin(t * 4.6);
+      P.rock = 0.085 * c; P.pivot = (c >= 0 ? 1 : -1) * S.foot.x;
+      P.liftL = Math.max(0, c) * 4; P.liftR = Math.max(0, -c) * 4;
+      P.sway = -0.14 * Math.sin(t * 4.6 - 0.6); P.beard = -0.08 * Math.sin(t * 4.6 - 0.5);
+      P.armL = r + 0.35 * Math.max(0, c); P.armR = r + 0.35 * Math.max(0, -c);
+      P.squash = 1 - 0.025 * Math.abs(Math.cos(t * 4.6));
+    } else if (move === 'hop') {
+      const p = (t / 1.2) % 1;
+      if (p < 0.2) {
+        const s = Math.sin(Math.PI * p / 0.2);
+        P.squash = 1 - 0.13 * s; P.flop = 0.12 * s; P.armL = P.armR = r + 0.25 * s;
+      } else if (p < 0.72) {
+        const q = (p - 0.2) / 0.52, s = Math.sin(Math.PI * q);
+        P.air = 34 * 4 * q * (1 - q);
+        P.squash = 1 + 0.1 * Math.cos(Math.PI * q) ** 2;
+        P.armL = P.armR = r + (2.0 - r) * s;
+        P.flop = 0.35 * Math.cos(Math.PI * q);
+        P.liftL = P.liftR = 2 * s;
+      } else if (p < 0.88) {
+        const s = Math.sin(Math.PI * (p - 0.72) / 0.16);
+        P.squash = 1 - 0.15 * s; P.flop = 0.3 * s;
+      }
+    }
+    return P;
+  }
+
+  function setTheme(o) { if (o && o.shadow) SHADOW = o.shadow; }
+
+  global.Pluss = { ELVES, BASE, merge, draw, pose, texture, setTheme };
+})(window);
+</script>
+<script>
+(() => {
+  'use strict';
+
+  const TAU = Math.PI * 2, PHI = (1 + Math.sqrt(5)) / 2;
+  const INK = '#2a1a14';
+
+  /* ---------- segédek ---------- */
+  const _mix = new Map();
+  function mix(a, b, t) {
+    const key = a + b + t;
+    let v = _mix.get(key);
+    if (!v) {
+      const A = parseInt(a.slice(1), 16), B = parseInt(b.slice(1), 16);
+      const ch = s => Math.round(((A >> s) & 255) * (1 - t) + ((B >> s) & 255) * t);
+      v = '#' + ((1 << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).slice(1);
+      _mix.set(key, v);
+    }
+    return v;
+  }
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const lerp2 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  function rng(seed) {
+    return () => {
+      seed = (seed + 0x6D2B79F5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const len = a => Math.hypot(a[0], a[1], a[2]);
+  const norm = a => mul(a, 1 / len(a));
+
+  // filcszerű szemcse a puha manó-stílushoz (ugyanaz a zaj, mint a plüssmanóknál)
+  let noise = null;
+  function noiseTile() {
+    if (!noise) {
+      noise = document.createElement('canvas');
+      noise.width = noise.height = 512;
+      const g = noise.getContext('2d'), img = g.createImageData(512, 512);
+      const rnd = rng(12345);
+      for (let i = 0; i < img.data.length; i += 4) {
+        const v = rnd() < 0.5 ? 255 : 0;
+        img.data[i] = img.data[i + 1] = img.data[i + 2] = v;
+        img.data[i + 3] = Math.floor(rnd() ** 2.5 * 64);
+      }
+      g.putImageData(img, 0, 0);
+    }
+    return noise;
+  }
+  function grain(ctx, W, H, alpha) {
+    const N = noiseTile();
+    ctx.save(); ctx.globalAlpha = alpha;
+    for (let y = 0; y < H; y += N.height) for (let x = 0; x < W; x += N.width) ctx.drawImage(N, x, y);
+    ctx.restore();
+  }
+  // elvékonyodó kapszula (képernyő-koordinátákban)
+  function capsule(ctx, A, ra, B, rb) {
+    const dx = B[0] - A[0], dy = B[1] - A[1], L = Math.hypot(dx, dy) || 1e-6;
+    const nx = -dy / L, ny = dx / L, th = Math.atan2(ny, nx);
+    ctx.moveTo(A[0] + nx * ra, A[1] + ny * ra);
+    ctx.lineTo(B[0] + nx * rb, B[1] + ny * rb);
+    ctx.arc(B[0], B[1], rb, th, th - Math.PI, true);
+    ctx.lineTo(A[0] - nx * ra, A[1] - ny * ra);
+    ctx.arc(A[0], A[1], ra, th - Math.PI, th - 2 * Math.PI, true);
+    ctx.closePath();
+  }
+  // körök uniója egy közös, halvány körvonallal (hó, felhő)
+  function blobs(ctx, list, fill, edge) {
+    ctx.fillStyle = edge;
+    ctx.beginPath();
+    for (const [x, y, r] of list) { const e = r + Math.max(0.8, r * 0.08); ctx.moveTo(x + e, y); ctx.arc(x, y, e, 0, TAU); }
+    ctx.fill();
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    for (const [x, y, r] of list) { ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, TAU); }
+    ctx.fill();
+  }
+
+  /* ---------- a szabályos testek (mint a kiterites.html-ben) ---------- */
+  const cubeVerts = () => { const V = []; for (const a of [-1, 1]) for (const b of [-1, 1]) for (const c of [-1, 1]) V.push([a, b, c]); return V; };
+  const SOLID_VERTS = {
+    tetraeder: () => [[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]],
+    kocka: cubeVerts,
+    oktaeder: () => [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]],
+    dodekaeder: () => {
+      const V = cubeVerts();
+      for (const a of [-1, 1]) for (const b of [-1, 1]) V.push([0, a / PHI, b * PHI], [a / PHI, b * PHI, 0], [a * PHI, 0, b / PHI]);
+      return V;
+    },
+    ikozaeder: () => {
+      const V = [];
+      for (const a of [-1, 1]) for (const b of [-1, 1]) V.push([0, a, b * PHI], [a, b * PHI, 0], [b * PHI, 0, a]);
+      return V;
+    },
+  };
+  function edgesOf(V) {
+    let d = Infinity;
+    for (let i = 0; i < V.length; i++) for (let j = i + 1; j < V.length; j++) d = Math.min(d, len(sub(V[i], V[j])));
+    const E = [];
+    for (let i = 0; i < V.length; i++) for (let j = i + 1; j < V.length; j++) if (len(sub(V[i], V[j])) < d * 1.01) E.push([i, j]);
+    return { E, d };
+  }
+  // a konvex burok lapjainak kifelé mutató normálisai
+  function faceNormals(V) {
+    const out = [];
+    for (let i = 0; i < V.length; i++) for (let j = i + 1; j < V.length; j++) for (let k = j + 1; k < V.length; k++) {
+      const c = cross(sub(V[j], V[i]), sub(V[k], V[i]));
+      if (len(c) < 1e-9) continue;
+      let n = norm(c);
+      const d0 = dot(n, V[i]);
+      let pos = false, neg = false;
+      for (const v of V) { const s = dot(n, v) - d0; if (s > 1e-7) pos = true; else if (s < -1e-7) neg = true; }
+      if (pos && neg) continue;
+      if (pos) n = mul(n, -1);
+      if (!out.some(o => dot(o, n) > 0.9999)) out.push(n);
+    }
+    return out;
+  }
+  function rotFromTo(a, b) {
+    const v = cross(a, b), c = dot(a, b);
+    if (c < -0.999999) {
+      const ax = norm(Math.abs(a[0]) < 0.9 ? cross(a, [1, 0, 0]) : cross(a, [0, 1, 0]));
+      return p => sub(mul(ax, 2 * dot(ax, p)), p);
+    }
+    const k = 1 / (1 + c);
+    return p => { const vp = cross(v, p); return add(add(p, vp), mul(cross(v, vp), k)); };
+  }
+
+  /* ---------- a jelenet ----------
+   * Világ-koordináták "manó-pontban" (egy plüssmanó sapkástul kb. 180 magas),
+   * y felfelé, a talaj az y = 0 sík, z a kamerától befelé nő. */
+  const TUBE_R = 8;                                  // a mászókák rúdjainak sugara
+  const LIGHT = norm([0.6, -1, 0.45]);               // a nap balról, elölről süt: az árnyék jobbra hátra esik
+  const CLIMBERS = [
+    { solid: 'tetraeder', edge: 285, x: -870, z: 370, yaw: 0.35 },
+    { solid: 'kocka', edge: 215, x: -420, z: 130, yaw: 0.5 },
+    { solid: 'oktaeder', edge: 260, x: -5, z: 360, yaw: 0.95 },
+    { solid: 'dodekaeder', edge: 114, x: 400, z: 110, yaw: 0.25 },
+    { solid: 'ikozaeder', edge: 146, x: 805, z: 310, yaw: 0.6 },
+  ].map(place);
+
+  function place(c, ci) {
+    const V0 = SOLID_VERTS[c.solid](), { E, d } = edgesOf(V0);
+    let V = V0.map(v => mul(v, c.edge / d));
+    // egy lapjával álljon a havon: a legalsó lap normálisát lefelé fordítjuk
+    const n = faceNormals(V).reduce((b, x) => (x[1] < b[1] ? x : b));
+    V = V.map(rotFromTo(n, [0, -1, 0]));
+    const cy = Math.cos(c.yaw), sy = Math.sin(c.yaw);
+    V = V.map(([x, y, z]) => [x * cy + z * sy, y, -x * sy + z * cy]);
+    const minY = Math.min(...V.map(v => v[1]));
+    V = V.map(([x, y, z]) => [x + c.x, y - minY + TUBE_R * 0.55, z + c.z]);   // kicsit belesüpped a hóba
+    const rnd = rng(101 + ci * 17);
+    const edges = E.map(([i, j]) => {
+      const a = V[i], b = V[j], dir = sub(b, a), slope = Math.abs(dir[1]) / len(dir);
+      const ground = a[1] < TUBE_R * 1.5 && b[1] < TUBE_R * 1.5;
+      const snow = !ground && slope < 0.5 && rnd() < 0.8
+        ? { t0: 0.08 + rnd() * 0.25, t1: 0.67 + rnd() * 0.25, lumps: [...Array(40)].map(rnd) } : null;
+      return { i, j, a, b, ground, snow, bank: ground ? [...Array(40)].map(rnd) : null };
+    });
+    return { ...c, V, edges };
+  }
+
+  /* ---------- kamera ----------
+   * A kamerát a helye, az iránya (yaw: + jobbra fordul) és a dőlése (pitch: + lefelé néz) adja.
+   * A kezdő képen a vetítés középpontja el van tolva (lencseeltolás), hogy az öt mászóka a kép alsó
+   * részét töltse ki; a kamera mozgása közben ez eltűnik, és a nézett mászóka a kép közepére kerül. */
+  const CAM0 = { pos: [0, 300, -1500], yaw: 0, pitch: 0.075 };
+  const CAM = { pos: CAM0.pos, yaw: 0, pitch: 0, cyw: 1, syw: 0, cpt: 1, spt: 0 };
+  function setCam(pos, yaw, pitch) {
+    CAM.pos = pos; CAM.yaw = yaw; CAM.pitch = pitch;
+    CAM.cyw = Math.cos(yaw); CAM.syw = Math.sin(yaw); CAM.cpt = Math.cos(pitch); CAM.spt = Math.sin(pitch);
+  }
+  setCam(CAM0.pos, CAM0.yaw, CAM0.pitch);
+  const view = { f: 1, cx: 0, cy: 0, horizon: 0, u: 1, cx0: 0, cy0: 0, yh0: 0 };
+  // világbeli irány a kamera terébe: X jobbra, Y fel, Z befelé
+  function camDir(dx, dy, dz) {
+    const x = dx * CAM.cyw - dz * CAM.syw, z = dx * CAM.syw + dz * CAM.cyw;
+    return [x, dy * CAM.cpt + z * CAM.spt, -dy * CAM.spt + z * CAM.cpt];
+  }
+  const camSpace = p => camDir(p[0] - CAM.pos[0], p[1] - CAM.pos[1], p[2] - CAM.pos[2]);
+  function project(p) {
+    const [X, Y, Z] = camSpace(p);
+    return [view.cx + view.f * X / Z, view.cy - view.f * Y / Z, Z];
+  }
+  // a kezdő kamera úgy áll be, hogy az öt mászóka kitöltse a kép alsó részét;
+  // a gyújtótávolság a kamera mozgása közben is ez marad
+  function frameView(W, H) {
+    setCam(CAM0.pos, CAM0.yaw, CAM0.pitch);
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const c of CLIMBERS) for (const v of c.V) {
+      const [X, Y, Z] = camSpace(v);
+      x0 = Math.min(x0, X / Z); x1 = Math.max(x1, X / Z);
+      y0 = Math.min(y0, -Y / Z); y1 = Math.max(y1, -Y / Z);
+    }
+    const f = Math.min(W * 0.86 / (x1 - x0), H * 0.56 / (y1 - y0));
+    view.f = f;
+    view.cx = view.cx0 = W / 2 - f * (x0 + x1) / 2;
+    view.cy = view.cy0 = H * 0.88 - f * y1;
+    view.horizon = view.yh0 = view.cy0 - f * Math.tan(CAM0.pitch);
+    view.u = Math.min(W / 1600, H / 900);         // a díszletek mérete álló képernyőn se nőjön túl
+  }
+
+  /* ---------- kamerafahrt ----------
+   * A kezdő képről a kamera lassan 45°-os rálátásig emelkedik, és közben kicsit ráközelít a bal szélső
+   * mászókára; aztán jobbra fordulva végigpásztázza a többit a jobb szélsőig, végül visszatér a kezdő
+   * képhez. Egy beállítást a nézett pont (T), az irány, a dőlés, a pont távolsága és a lencseeltolás
+   * mértéke ad; a mozgás ezek között simán indul és simán áll meg. */
+  const fwd = (yaw, pitch) => [Math.cos(pitch) * Math.sin(yaw), -Math.sin(pitch), Math.cos(pitch) * Math.cos(yaw)];
+  const boxCenter = C => [0, 1, 2].map(k => (Math.min(...C.V.map(v => v[k])) + Math.max(...C.V.map(v => v[k]))) / 2);
+  const D0 = (340 - CAM0.pos[2]) / Math.cos(CAM0.pitch);        // a kezdő kép nézett pontja a mászókák sorában van
+  const SHOTS = {
+    start: { T: add(CAM0.pos, mul(fwd(CAM0.yaw, CAM0.pitch), D0)), yaw: CAM0.yaw, pitch: CAM0.pitch, dist: D0, shift: 1 },
+    left: { T: boxCenter(CLIMBERS[0]), yaw: -0.55, pitch: Math.PI / 4, dist: 1150, shift: 0 },
+    right: { T: boxCenter(CLIMBERS[4]), yaw: 0.55, pitch: Math.PI / 4, dist: 1150, shift: 0 },
+  };
+  // [időtartam (s), honnan, hová]
+  const TRACK = [[4, 'start', 'start'], [3, 'start', 'left'], [0.5, 'left', 'left'], [8, 'left', 'right'], [0.5, 'right', 'right'], [3, 'right', 'start']];
+  const TRACK_LEN = TRACK.reduce((s, k) => s + k[0], 0);
+  const smoother = x => x * x * x * (x * (x * 6 - 15) + 10);
+  // egyetlen kör: utána a kamera a kezdő képen marad
+  function shotAt(t) {
+    let u = clamp(t, 0, TRACK_LEN), k = 0;
+    while (k < TRACK.length - 1 && u >= TRACK[k][0]) { u -= TRACK[k][0]; k++; }
+    const [d, a, b] = TRACK[k], A = SHOTS[a], B = SHOTS[b], s = smoother(clamp(u / d, 0, 1));
+    const m = (x, y) => x + (y - x) * s;
+    return { T: [0, 1, 2].map(i => m(A.T[i], B.T[i])), yaw: m(A.yaw, B.yaw), pitch: m(A.pitch, B.pitch), dist: m(A.dist, B.dist), shift: m(A.shift, B.shift) };
+  }
+  function applyShot(S, W, H) {
+    setCam(sub(S.T, mul(fwd(S.yaw, S.pitch), S.dist)), S.yaw, S.pitch);
+    view.cx = W / 2 + (view.cx0 - W / 2) * S.shift;
+    view.cy = H / 2 + (view.cy0 - H / 2) * S.shift;
+    view.horizon = view.cy - view.f * Math.tan(S.pitch);
+  }
+  // a manó előtti és mögötti rudak szétválasztásához: mélység a kezdő kép dőlésével. Így felülről nézve
+  // is a függőlegesen álló manóhoz képest dől el, mi van előtte, nem a kamera ferde képsíkjához képest.
+  const SPLIT_S = Math.sin(CAM0.pitch), SPLIT_C = Math.cos(CAM0.pitch);
+  const splitDepth = p => -(p[1] - CAM.pos[1]) * SPLIT_S + ((p[0] - CAM.pos[0]) * CAM.syw + (p[2] - CAM.pos[2]) * CAM.cyw) * SPLIT_C;
+  const groundShadow = p => { const t = p[1] / -LIGHT[1]; return [p[0] + LIGHT[0] * t, 0, p[2] + LIGHT[2] * t]; };
+
+  /* ---------- háttér: égbolt, hegyek, dombok, hómező ----------
+   * Az ég, a nap, a felhők és a hegyek végtelen messze vannak: irányokként vetülnek, így a kamera
+   * fordulásával és dőlésével mozdulnak, a helyével nem. A leírásuk a kezdő kép képpontjaiban készült
+   * (x: vízszintes hely, h: magasság a horizont fölött); ezeket az alábbiak irányra váltják. */
+  const azOf = x => Math.atan((x - view.cx0) * Math.cos(CAM0.pitch) / view.f);
+  const xOfAz = a => view.cx0 + view.f * Math.tan(a) / Math.cos(CAM0.pitch);
+  const elOf = h => Math.atan(Math.tan(CAM0.pitch) + h / view.f) - CAM0.pitch;
+  // a mostani képen a horizont x képpontjánál látszó irány
+  const azAt = x => CAM.yaw + Math.atan((x - view.cx) * CAM.cpt / view.f);
+  function projDir(a, e) {
+    const [X, Y, Z] = camDir(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e));
+    return Z > 1e-3 ? [view.cx + view.f * X / Z, view.cy - view.f * Y / Z] : [NaN, NaN];
+  }
+  const atSky = (a, h) => projDir(a, elOf(h));
+  function sky(ctx, W, H, yh) {
+    // a kezdő kép felső széle; erősen lefelé nézve ez az irány a kamera síkja mögé kerülhet,
+    // ezért legfeljebb majdnem merőlegesen fölfelé számítjuk (akkor is jóval a kép fölött van)
+    const top = projDir(CAM.yaw, Math.min(elOf(view.yh0), Math.PI / 2 - CAM.pitch - 0.05))[1];
+    const g = ctx.createLinearGradient(0, Math.min(top, yh - 1), 0, yh);
+    g.addColorStop(0, '#9fbcd9'); g.addColorStop(0.55, '#ccdbea'); g.addColorStop(1, '#f4efe7');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, yh + 2);
+    const [sx, sy] = atSky(azOf(W * 0.15), view.yh0 * 0.7), R = Math.max(W, H) * 0.5;
+    if (Number.isFinite(sx) && Number.isFinite(sy)) {          // a nap iránya is a kamera mögé kerülhet
+      const s = ctx.createRadialGradient(sx, sy, 0, sx, sy, R);
+      s.addColorStop(0, 'rgba(255, 242, 214, 0.85)'); s.addColorStop(0.18, 'rgba(255, 236, 205, 0.4)'); s.addColorStop(1, 'rgba(255, 236, 205, 0)');
+      ctx.fillStyle = s; ctx.fillRect(0, 0, W, yh + 2);
+    }
+    // puha felhők
+    const rnd = rng(31), u = view.u, yh0 = view.yh0;
+    for (let k = 0; k < 4; k++) {
+      const x0 = W * (0.3 + 0.62 * rnd()), y0 = yh0 * (0.18 + 0.4 * rnd()), w = (110 + 120 * rnd()) * u, list = [];
+      const [cx, cy] = atSky(azOf(x0), yh0 - y0);
+      for (let i = 0; i < 7; i++) {
+        const t = i / 6, r = w * (0.2 + 0.16 * Math.sin(t * Math.PI)) * (0.85 + 0.3 * rnd());
+        list.push([cx - w + 2 * w * t, cy - r * 0.35, r]);
+      }
+      if (!(cy > 0) || cx + 1.5 * w < 0 || cx - 1.5 * w > W) continue;
+      ctx.save(); ctx.globalAlpha = 0.55;
+      const cg = ctx.createLinearGradient(0, cy - w * 0.5, 0, cy + w * 0.2);
+      cg.addColorStop(0, '#ffffff'); cg.addColorStop(1, '#e3ebf4');
+      ctx.beginPath(); ctx.rect(0, 0, W, cy + 1); ctx.clip();
+      blobs(ctx, list, cg, 'rgba(255, 255, 255, 0)');
+      ctx.restore();
+    }
+  }
+  // hegygerinc a horizont mentén: [irány, magasság a horizont fölött, a kezdő kép x-e] képpontonként
+  function ridgeLine(rnd, W, amp, step, sharp) {
+    const ph = [...Array(5)].map(() => rnd() * TAU), pts = [];
+    for (let x = -step; x <= W + step; x += step) {
+      const a = azAt(x), xs = xOfAz(a), u = xs / W * 6;
+      let h = 0.5 + 0.28 * Math.sin(u * 0.9 + ph[0]) + 0.14 * Math.sin(u * 2.3 + ph[1]) + 0.07 * Math.sin(u * 5.1 + ph[2]) + 0.035 * Math.sin(u * 11.7 + ph[3]);
+      h = Math.pow(clamp(h, 0, 1.2), sharp);
+      pts.push([a, amp * h - 2, xs]);
+    }
+    return pts;
+  }
+  function mountains(ctx, W, H, yh) {
+    const rnd = rng(5), u = view.u;
+    const layers = [
+      { amp: 170 * u, color: '#bccadb', snow: '#f5f8fc', line: '#a3b4c9', sharp: 1.6 },
+      { amp: 105 * u, color: '#aabcd1', snow: '#eef3f9', line: '#90a4bd', sharp: 1.4 },
+    ];
+    for (const L of layers) {
+      const ridge = ridgeLine(rnd, W, L.amp, 5 * u, L.sharp), pts = ridge.map(([a, h]) => atSky(a, h));
+      const first = atSky(ridge[0][0], -4), last = atSky(ridge[ridge.length - 1][0], -4);
+      const build = () => {
+        ctx.beginPath(); ctx.moveTo(first[0], first[1]);
+        for (const p of pts) ctx.lineTo(p[0], p[1]);
+        ctx.lineTo(last[0], last[1]); ctx.closePath();
+      };
+      const g = ctx.createLinearGradient(0, yh - L.amp, 0, yh);
+      g.addColorStop(0, mix(L.color, '#ffffff', 0.05)); g.addColorStop(1, mix(L.color, '#f4efe7', 0.55));
+      build(); ctx.fillStyle = g; ctx.fill();
+      // havas csúcsok: a gerinc alatti, változó vastagságú sáv
+      ctx.save(); build(); ctx.clip();
+      const ph = rnd() * TAU, ph2 = rnd() * TAU;
+      ctx.beginPath();
+      ridge.forEach(([a, h], i) => { const p = atSky(a, h + 2); if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
+      for (let i = ridge.length - 1; i >= 0; i--) {
+        const [a, h, xs] = ridge[i], hgt = h / L.amp;
+        const dpt = L.amp * (0.1 + 0.16 * hgt + 0.06 * Math.sin(xs / W * 40 + ph) + 0.04 * Math.sin(xs / W * 97 + ph2));
+        const p = atSky(a, h - Math.max(0, dpt));
+        ctx.lineTo(p[0], p[1]);
+      }
+      ctx.closePath();
+      ctx.fillStyle = L.snow; ctx.globalAlpha = 0.92; ctx.fill();
+      ctx.restore();
+      ctx.save(); ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+      for (const p of pts) ctx.lineTo(p[0], p[1]);
+      ctx.strokeStyle = L.line; ctx.globalAlpha = 0.6; ctx.lineWidth = Math.max(1, 1.1 * u); ctx.lineJoin = 'round'; ctx.stroke();
+      ctx.restore();
+    }
+    // gömbölyű, havas dombok a hegyek lábánál
+    for (const [amp, col, seed] of [[46 * u, '#e7eef6', 8], [28 * u, '#eef3f9', 9]]) {
+      const r2 = rng(seed), ph = [r2() * TAU, r2() * TAU, r2() * TAU], pts = [], az = [];
+      for (let x = -10; x <= W + 10; x += 6 * u) {
+        const a = azAt(x), v = xOfAz(a) / W * 6;
+        az.push(a);
+        pts.push(atSky(a, amp * (0.55 + 0.3 * Math.sin(v * 0.7 + ph[0]) + 0.15 * Math.sin(v * 1.9 + ph[1]) + 0.05 * Math.sin(v * 4.3 + ph[2])) - 3));
+      }
+      const first = atSky(az[0], -6), last = atSky(az[az.length - 1], -6);
+      ctx.beginPath(); ctx.moveTo(first[0], first[1]);
+      for (const p of pts) ctx.lineTo(p[0], p[1]);
+      ctx.lineTo(last[0], last[1]); ctx.closePath();
+      const g = ctx.createLinearGradient(0, yh - amp, 0, yh + 4);
+      g.addColorStop(0, '#ffffff'); g.addColorStop(1, col);
+      ctx.fillStyle = g; ctx.fill();
+      ctx.strokeStyle = 'rgba(160, 180, 205, 0.45)'; ctx.lineWidth = Math.max(1, u); ctx.stroke();
+    }
+  }
+  // hóbuckák és csillogó hókristályok a talajon (világ-koordinátákban: a távolsággal laposodnak,
+  // és a kamerával együtt mozdulnak)
+  const DRIFTS = (() => {
+    const rnd = rng(77), d = [];
+    for (let i = 0; i < 46; i++) d.push({ x: (rnd() * 2 - 1) * 2600, z: -350 + rnd() * 3600, w: 160 + rnd() * 420, d: 60 + rnd() * 140 });
+    return d;
+  })();
+  const SPARKS = (() => {
+    const rnd = rng(78), s = [];
+    for (let i = 0; i < 1400; i++) s.push([(rnd() * 2 - 1) * 2800, 0, -900 + rnd() * 4200, rnd() < 0.5]);
+    return s;
+  })();
+  function snowfield(ctx, W, H, yh) {
+    const g = ctx.createLinearGradient(0, yh, 0, H);
+    g.addColorStop(0, '#e2e9f2'); g.addColorStop(0.25, '#edf2f8'); g.addColorStop(1, '#fbfcfe');
+    ctx.fillStyle = g; ctx.fillRect(0, yh, W, H - yh);
+    // felülről nézve a buckák árnyékos oldala kevésbé látszik
+    const dShade = (0.16 * (1 - 0.55 * clamp((CAM.pitch - CAM0.pitch) / (Math.PI / 4 - CAM0.pitch), 0, 1))).toFixed(3);
+    for (const D of [...DRIFTS].sort((a, b) => camZ([b.x, 0, b.z]) - camZ([a.x, 0, a.z]))) {
+      const c = project([D.x, 0, D.z]);
+      if (c[2] < 60) continue;
+      const rx = view.f * D.w / c[2], ry = Math.abs(project([D.x, 0, D.z + D.d])[1] - project([D.x, 0, D.z - D.d])[1]) / 2;
+      if (c[0] + rx < 0 || c[0] - rx > W || c[1] + ry < 0 || c[1] - ry > H || ry < 0.5) continue;
+      ctx.save(); ctx.translate(c[0], c[1]); ctx.scale(1, ry / rx);
+      const sh = ctx.createRadialGradient(rx * 0.12, rx * 0.18, 0, rx * 0.12, rx * 0.18, rx);
+      sh.addColorStop(0, `rgba(120, 145, 185, ${dShade})`); sh.addColorStop(1, 'rgba(120, 145, 185, 0)');
+      ctx.fillStyle = sh; ctx.beginPath(); ctx.arc(rx * 0.12, rx * 0.18, rx, 0, TAU); ctx.fill();
+      const hi = ctx.createRadialGradient(-rx * 0.15, -rx * 0.2, 0, -rx * 0.15, -rx * 0.2, rx * 0.95);
+      hi.addColorStop(0, 'rgba(255, 255, 255, 0.95)'); hi.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = hi; ctx.beginPath(); ctx.arc(-rx * 0.15, -rx * 0.2, rx * 0.95, 0, TAU); ctx.fill();
+      ctx.restore();
+    }
+    // csillogó hókristályok
+    for (const white of [true, false]) {
+      ctx.beginPath();
+      for (const S of SPARKS) {
+        if (S[3] !== white) continue;
+        const [x, y, Z] = project(S);
+        if (Z < 60 || x < -4 || x > W + 4 || y < -4 || y > H + 4) continue;
+        const r = view.f * 1.1 / Z;
+        if (r < 0.4) continue;
+        ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, TAU);
+      }
+      ctx.fillStyle = white ? 'rgba(255, 255, 255, 0.95)' : 'rgba(170, 195, 230, 0.6)';
+      ctx.fill();
+    }
+  }
+
+  /* ---------- fenyők ---------- */
+  const TREES = (() => {
+    const rnd = rng(7), T = [];
+    for (let i = 0; i < 90; i++) T.push({ x: (rnd() * 2 - 1) * 4800, z: 2300 + rnd() * 2600, h: 300 + rnd() * 340, s: rnd() });
+    for (let i = 0; i < 14; i++) T.push({ x: (rnd() < 0.5 ? -1 : 1) * (1050 + rnd() * 1300), z: 900 + rnd() * 1300, h: 420 + rnd() * 280, s: rnd() });
+    return T;
+  })();
+  const HAZE = '#dfe7f0';
+  // a fa képe: tövének helye, a törzs vetületének hossza (h) és dőlése (roll), valamint a rövidülés
+  // nélküli mérete (hw, ez adja a szélességét)
+  function treeShape(T) {
+    const b = project([T.x, 0, T.z]), top = project([T.x, T.h, T.z]);
+    const dx = top[0] - b[0], dy = b[1] - top[1];
+    return { bx: b[0], by: b[1], tx: top[0], ty: top[1], h: Math.hypot(dx, dy), hw: view.f * T.h / b[2], roll: Math.atan2(dx, dy), Z: b[2] };
+  }
+  function drawTree(ctx, T) {
+    const S = treeShape(T), { Z, hw } = S;
+    if (Z < 50 || S.h < 2) return;
+    const W = ctx.canvas.width, H = ctx.canvas.height, m = hw * 0.4;
+    if (Math.max(S.bx, S.tx) < -m || Math.min(S.bx, S.tx) > W + m || Math.max(S.by, S.ty) < -m || Math.min(S.by, S.ty) > H + m) return;
+    // a fát a saját tengelye mentén rajzoljuk: felülről nézve a függőlegesek a kép alja felé összetartanak
+    // a köd a távolsággal nő; a vándorló fenyőn az utójátékban a kezdő kamerától mérve, így a hátrébb húzódó
+    // kamerával nem halványul el (a manók és a mászókák sem ködösödnek)
+    const Zf = T.fog0 ? (T.z - CAM0.pos[2]) * Math.cos(CAM0.pitch) + CAM0.pos[1] * Math.sin(CAM0.pitch) : Z;
+    const fog = Math.round(clamp((Zf - 1900) / 4200, 0, 0.72) * 30) / 30, c = Math.cos(S.roll), s = Math.sin(S.roll);
+    if (T.direct) {
+      // a vándorló fenyő (az utójátékban a kép többszörösére nő): előre megrajzolva túl nagy vászon kellene,
+      // ezért egyedül ez a pontos méretében, közvetlenül rajzolódik
+      const k = S.h / hw;
+      ctx.setTransform(c, s, -s * k, c * k, S.bx, S.by);
+      drawTreeAt(ctx, T, 0, 0, hw, fog);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      return;
+    }
+    const sp = treeSprite(T, hw, fog), sx = hw / sp.hs, sy = S.h / sp.hs;
+    ctx.setTransform(c * sx, s * sx, -s * sy, c * sy, S.bx, S.by);
+    ctx.drawImage(sp.c, -sp.ox, -sp.oy);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+  // a fa előre megrajzolva: a mozgó kamera miatt minden képkockán kell, és a rajzolása drága
+  // (szintenként színátmenet és vágás). A méretet 15%-os lépcsőkben, a ködöt 1/30-os lépésekben
+  // kerekítjük; fánként néhány változat marad meg.
+  let treeBudget = 0, fullRender = true;
+  function treeSprite(T, hw, fog) {
+    const sb = Math.ceil(Math.log(Math.max(2, hw)) / Math.log(1.15)), key = sb * 100 + Math.round(fog * 30);
+    const cache = T.sprites || (T.sprites = new Map());
+    let sp = cache.get(key);
+    if (sp) { cache.delete(key); cache.set(key, sp); return sp; }
+    // képkockánként csak néhány új változat készül (a kamera mozgásakor sok fa egyszerre váltana);
+    // addig a legközelebbi méretű meglévő változat rajzolódik, átméretezve
+    if (treeBudget <= 0 && cache.size) {
+      let best = null;
+      for (const v of cache.values()) if (!best || Math.abs(Math.log(v.hs / hw)) < Math.abs(Math.log(best.hs / hw))) best = v;
+      return best;
+    }
+    treeBudget--;
+    const hs = Math.pow(1.15, sb), m = Math.ceil(hs * 0.04) + 2;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(hs * 0.7) + 2 * m; c.height = Math.ceil(hs * 1.02) + 2 * m;
+    const ox = c.width / 2, oy = c.height - m;
+    drawTreeAt(c.getContext('2d'), T, ox, oy, hs, fog);
+    sp = { c, hs, ox, oy };
+    cache.set(key, sp);
+    if (cache.size > 6) cache.delete(cache.keys().next().value);
+    return sp;
+  }
+  // egy szint alsó széle három lelógó ívből áll; az ívek közepe ennyivel van az ágvégek fölött (a fa magasságához mérve)
+  const TREE_DROOP = 0.04, TREE_ARC = TREE_DROOP * 0.9 / 2;
+  // a fa szintjei alulról felfelé: az alsó szél és a csúcs magassága a tő fölött, a fél szélesség (h magas fán)
+  function treeTiers(T, h) {
+    const rnd = rng(1000 + Math.floor(T.s * 1e6)), th = h * 0.12, n = 4, out = [];
+    for (let i = n - 1; i >= 0; i--) {
+      const k = (i + 1) / n, bottom = th * 0.7 + (h - th) * (n - 1 - i) / n * 0.8;
+      out.push({ bottom, half: h * (0.1 + 0.2 * k) * (0.92 + 0.16 * rnd()), apex: bottom + h * (0.24 + 0.12 * k) });
+    }
+    return out;
+  }
+  function drawTreeAt(ctx, T, bx, by, h, fog) {
+    const green = mix('#2f5f49', HAZE, fog), deep = mix('#1d4033', HAZE, fog), snow = mix('#ffffff', HAZE, fog * 0.4);
+    const edge = mix('#183428', HAZE, fog);
+    const lw = Math.max(0.6, h * 0.004);
+    // törzs: hengeresen árnyalva (a nap balról süt), az alsó ágak alatt árnyékban (a nagyra nőtt fenyőn látszik)
+    const tw = h * 0.07, th = h * 0.12, bark = mix('#6b4a33', HAZE, fog);
+    const tg = ctx.createLinearGradient(bx - tw / 2, 0, bx + tw / 2, 0);
+    tg.addColorStop(0, mix(bark, '#ffffff', 0.14)); tg.addColorStop(0.4, bark); tg.addColorStop(1, mix(bark, '#000000', 0.3));
+    ctx.fillStyle = tg;
+    ctx.fillRect(bx - tw / 2, by - th, tw, th);
+    const tsh = ctx.createLinearGradient(0, by - th * 0.75, 0, by - th * 0.25);
+    tsh.addColorStop(0, `rgba(25, 35, 30, ${(0.45 * (1 - fog)).toFixed(2)})`); tsh.addColorStop(1, 'rgba(25, 35, 30, 0)');
+    ctx.fillStyle = tsh;
+    ctx.fillRect(bx - tw / 2, by - th, tw, th * 0.75);
+    for (const L of treeTiers(T, h)) {
+      const bottom = by - L.bottom, half = L.half, apex = by - L.apex;
+      const droop = h * TREE_DROOP;
+      const path = () => {
+        ctx.beginPath();
+        ctx.moveTo(bx, apex);
+        ctx.quadraticCurveTo(bx + half * 0.45, apex + (bottom - apex) * 0.55, bx + half, bottom);
+        const n = 3;
+        for (let j = 0; j < n; j++) {
+          const x0 = bx + half - (2 * half) * j / n, x1 = bx + half - (2 * half) * (j + 1) / n;
+          ctx.quadraticCurveTo((x0 + x1) / 2, bottom - droop * 0.9, x1, bottom);
+        }
+        ctx.quadraticCurveTo(bx - half * 0.45, apex + (bottom - apex) * 0.55, bx, apex);
+        ctx.closePath();
+      };
+      const g = ctx.createLinearGradient(bx - half, 0, bx + half, 0);
+      g.addColorStop(0, mix(green, '#ffffff', 0.12)); g.addColorStop(0.5, green); g.addColorStop(1, deep);
+      path(); ctx.fillStyle = g; ctx.fill();
+      ctx.lineWidth = lw; ctx.strokeStyle = edge; ctx.globalAlpha = 0.5; ctx.stroke(); ctx.globalAlpha = 1;
+      // hó az ágakon: a szint felső része hullámos alsó széllel, a napos (bal) oldalon több
+      ctx.save(); path(); ctx.clip();
+      ctx.beginPath();
+      const depth = (bottom - apex);
+      ctx.moveTo(bx - half - 2, apex - 2);
+      ctx.lineTo(bx + half + 2, apex - 2);
+      // a hótakaró alsó széle lelógó ívekből áll, a napos (bal) oldalon mélyebbre ér
+      const m = 5, edgeY = t => apex + depth * (0.36 + 0.24 * t + 0.07 * Math.sin(t * 9 + T.s * 9) - 0.1 * Math.abs(t - 0.5));
+      ctx.lineTo(bx + half + 2, edgeY(0));
+      for (let j = 0; j < m; j++) {
+        const t0 = j / m, t1 = (j + 1) / m, x0 = bx + half - 2 * half * t0, x1 = bx + half - 2 * half * t1;
+        ctx.quadraticCurveTo((x0 + x1) / 2, (edgeY(t0) + edgeY(t1)) / 2 + depth * 0.1, x1, edgeY(t1));
+      }
+      ctx.lineTo(bx - half - 2, edgeY(1));
+      ctx.closePath();
+      const sg = ctx.createLinearGradient(bx - half, 0, bx + half, 0);
+      sg.addColorStop(0, snow); sg.addColorStop(1, mix(snow, '#c9d6e6', 0.6));
+      ctx.fillStyle = sg; ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  /* ---------- a mászókák aranyrúdjai ---------- */
+  const GOLD_EDGE = '#86591b';
+  const edgeW = r => Math.max(0.9, r * 0.11);
+  /* Az arany árnyalása valódi fénnyel: a csövek keresztmetszetét és a csuklógömböket ugyanaz a
+   * fénymodell színezi (szórt fény + csillanás), így a csuklók nem válnak külön gömbökké.
+   * Kamera-tér: X jobbra, Y fel, Z befelé; a néző felé a -Z irány. */
+  const KEY = norm([-0.5, 0.62, -0.6]);                 // a fény balról, felülről, elölről jön
+  const HALF = norm(add(KEY, [0, 0, -1]));
+  const GOLD_RAMP = [[0, '#5a380c'], [0.28, '#8a5a15'], [0.5, '#c28a27'], [0.7, '#e6b548'], [0.86, '#f6d681'], [1, '#fff5d6']];
+  function rampExact(I) {
+    for (let k = 1; k < GOLD_RAMP.length; k++) {
+      const [t1, c1] = GOLD_RAMP[k];
+      if (I <= t1) { const [t0, c0] = GOLD_RAMP[k - 1]; return mix(c0, c1, Math.round((I - t0) / (t1 - t0) * 40) / 40); }
+    }
+    return GOLD_RAMP[GOLD_RAMP.length - 1][1];
+  }
+  // előre kiszámolt táblázatból: a mozgó kamera miatt képkockánként több ezer szín kell
+  const RAMP_N = 1024, RAMP_LUT = [...Array(RAMP_N + 1)].map((_, k) => rampExact(k / RAMP_N));
+  const ramp = I => RAMP_LUT[Math.round(clamp(I, 0, 1) * RAMP_N)];
+  function intensity(n) {
+    const diff = Math.max(0, dot(n, KEY)), spec = Math.pow(Math.max(0, dot(n, HALF)), 28);
+    return clamp(0.32 + 0.62 * diff + 0.45 * spec, 0, 1);
+  }
+  const goldAt = (n, cap = 1) => ramp(Math.min(cap, intensity(n)));
+  // a henger keresztmetszetének normálisai: w a néző felé, m oldalra (mindkettő merőleges a tengelyre)
+  function barFrame(A3, B3) {
+    const d = norm(sub(B3, A3)), V = norm(mul(add(A3, B3), -0.5));
+    const wv = sub(V, mul(d, dot(d, V)));
+    if (len(wv) < 1e-4) return null;                       // pont felénk mutató rúd
+    const w = norm(wv), m = norm(cross(d, w)), normals = [];
+    let peak = 0;
+    for (let k = 0; k <= 10; k++) {
+      const phi = -Math.PI / 2 + Math.PI * k / 10, n = add(mul(w, Math.cos(phi)), mul(m, Math.sin(phi))), I = intensity(n);
+      normals.push([Math.sin(phi), n, I]);
+      peak = Math.max(peak, I);
+    }
+    return { m, normals, peak };
+  }
+  // csuklógömb a rúd végén, a csőnél nem vastagabb. A fényessége nem haladhatja meg a belé futó
+  // csövek legfényesebb pontját (cap): így nincs saját csillanása, és nem válik külön gömbbé.
+  function ball(ctx, P, r, cap) {
+    const u = norm([KEY[0], -KEY[1], 0]);                 // a fény iránya a képernyőn
+    const b = norm(HALF), fx = P[0] + b[0] * r * 0.92, fy = P[1] - b[1] * r * 0.92;
+    const ox = P[0] + u[0] * r * 0.3, oy = P[1] + u[1] * r * 0.3;
+    const g = ctx.createRadialGradient(fx, fy, 0, ox, oy, r * 1.3);
+    // színek a fókusztól a sötét perem felé haladó sugár mentén, a gömb valódi normálisaival
+    const ex = P[0] - u[0] * r, ey = P[1] - u[1] * r;
+    for (let k = 0; k <= 8; k++) {
+      const t = k / 8, x = (fx + (ex - fx) * t - P[0]) / r, y = (fy + (ey - fy) * t - P[1]) / r;
+      const z = Math.sqrt(Math.max(0, 1 - x * x - y * y));
+      g.addColorStop(t, goldAt([x, -y, -z], cap));
+    }
+    ctx.beginPath(); ctx.arc(P[0], P[1], r, 0, TAU);
+    ctx.fillStyle = g; ctx.fill();
+  }
+  // a rúd teste körvonal nélkül, egyenes végekkel: valódi normálisokkal árnyalt henger
+  function barFill(ctx, B) {
+    const { a: A, b: Bp, ra, rb, fr } = B;
+    if (fr) {
+      const dx = Bp[0] - A[0], dy = Bp[1] - A[1], L = Math.hypot(dx, dy) || 1e-6;
+      let nx = -dy / L, ny = dx / L;
+      if (nx * fr.m[0] - ny * fr.m[1] < 0) { nx = -nx; ny = -ny; }   // a képernyős merőleges m felé mutasson
+      const r = (ra + rb) / 2, mx = (A[0] + Bp[0]) / 2, my = (A[1] + Bp[1]) / 2;
+      const g = ctx.createLinearGradient(mx - nx * r, my - ny * r, mx + nx * r, my + ny * r);
+      for (const [s, , I] of fr.normals) g.addColorStop((s + 1) / 2, ramp(I));
+      ctx.beginPath();
+      ctx.moveTo(A[0] + nx * ra, A[1] + ny * ra); ctx.lineTo(Bp[0] + nx * rb, Bp[1] + ny * rb);
+      ctx.lineTo(Bp[0] - nx * rb, Bp[1] - ny * rb); ctx.lineTo(A[0] - nx * ra, A[1] - ny * ra);
+      ctx.closePath();
+      ctx.fillStyle = g; ctx.fill();
+    }
+  }
+  // körvonal-"hüvely" a rúd középső részén: ahol egy rúd egy másik előtt halad el, ez választja el őket;
+  // a végeken kimarad, hogy a csúcsokban ne rajzoljon varratot
+  function barSleeve(ctx, A, B, ra, rb, sa = 2.1 * ra, sb = 2.1 * rb) {
+    const L = Math.hypot(B[0] - A[0], B[1] - A[1]);
+    if (L < (sa + sb) * 1.15) return;
+    const A2 = lerp2(A, B, sa / L), B2 = lerp2(A, B, 1 - sb / L);
+    const ra2 = ra + (rb - ra) * sa / L, rb2 = rb + (ra - rb) * sb / L;
+    ctx.beginPath(); capsule(ctx, A2, ra2 + edgeW(ra2), B2, rb2 + edgeW(rb2));
+    ctx.fillStyle = GOLD_EDGE; ctx.fill();
+  }
+  // egy mászóka: előbb a sziluett körvonala (a rudak kissé vastagabb, sötét másaként), aztán
+  // hátulról előre a rudak, mindegyik előtt a saját középső körvonalával. Ha a mászókán manó játszik
+  // (C.zSplit), a "back" rész a manó síkja mögötti, a "front" rész az előtte lévő rudakat rajzolja.
+  // A sziluett körvonala mindig az egész mászókára, a hátsó részben készül: ha az elülső rész is
+  // rajzolna sajátot, a lekerekített vége rácsúszna a hátsó rudakkal közös csuklókra.
+  // a mászóka képi adatai a mostani kamerával; a hátsó és az elülső rész ugyanebből készül
+  function climberFrame(C) {
+    const P = C.V.map(project), R = P.map(p => view.f * (C.tube || TUBE_R) / p[2]);
+    const Q = C.V.map(camSpace);
+    const bars = C.edges.map(e => ({ e, a: P[e.i], b: P[e.j], ra: R[e.i], rb: R[e.j], a3: Q[e.i], b3: Q[e.j], z: (Q[e.i][2] + Q[e.j][2]) / 2,
+      h: (splitDepth(e.a) + splitDepth(e.b)) / 2 }));
+    bars.sort((p, q) => q.z - p.z);
+    if (C.weld && !C.planar) jointOrder(bars, Q);
+    const cap = C.V.map(() => 0);
+    for (const B of bars) {
+      B.fr = barFrame(B.a3, B.b3);
+      const pk = B.fr ? B.fr.peak : 0.6;
+      cap[B.e.i] = Math.max(cap[B.e.i], pk); cap[B.e.j] = Math.max(cap[B.e.j], pk);
+    }
+    // a csuklógömb közvetlenül a csúcsba futó legtávolabbi rúd előtt kerül fel, így minden
+    // becsatlakozó rúd fölé rajzolódik, és a gömbből csak a külső, lekerekített sarok látszik
+    // (és azzal a rúddal együtt kerül a hátsó vagy az elülső részbe)
+    const ballZ = C.V.map(() => -Infinity), ballH = C.V.map(() => 0);
+    for (const B of bars) for (const i of [B.e.i, B.e.j]) if (B.z > ballZ[i]) { ballZ[i] = B.z; ballH[i] = B.h; }
+    if (C.weld) weldFlat(bars, P, C.planar);
+    return { P, R, bars, cap, ballZ, ballH };
+  }
+  // A közös csúcsban találkozó rudak sorrendje (az alakváltó mászókáknál). A rúd közepének a mélysége itt félrevihet: a
+  // hosszú, földön fekvő rúd közepe közelebb lehet, mint a rövid, kiemelkedőé, pedig a csúcsnál az utóbbi van fölül.
+  // Amelyik a csúcstól a képen mérve meredekebben jön a kamera felé, az kerül később, a többi sorrend marad (bars:
+  // hátulról előre); a z-jük ezután a sorrendjük.
+  function jointOrder(bars, Q) {
+    const n = bars.length, after = bars.map(() => []), wait = bars.map(() => 0), at = Q.map(() => []);
+    bars.forEach((B, k) => {
+      for (const [v, w] of [[B.e.i, B.e.j], [B.e.j, B.e.i]]) {
+        const q = Q[v], d = norm(sub(Q[w], q)), x = d[0] - q[0] * d[2] / q[2], y = d[1] - q[1] * d[2] / q[2], l = Math.hypot(x, y) || 1e-6;
+        at[v].push({ k, x: x / l, y: y / l, slope: d[2] / l });
+      }
+    });
+    for (const J of at) for (let a = 0; a < J.length; a++) for (let b = 0; b < a; b++) {
+      if (J[a].x * J[b].x + J[a].y * J[b].y < 0.2) continue;         // a képen alig fedik egymást
+      const [p, q] = J[a].slope > J[b].slope ? [J[a].k, J[b].k] : [J[b].k, J[a].k];
+      after[p].push(q); wait[q]++;
+    }
+    const left = bars.map((_, k) => k), out = [];
+    while (left.length) {
+      const k = Math.max(0, left.findIndex(k => !wait[k])), [m] = left.splice(k, 1);   // (körbeérésnél a leghátsó)
+      out.push(bars[m]);
+      for (const q of after[m]) wait[q]--;
+    }
+    out.forEach((B, k) => { bars[k] = B; B.z = n - k; });
+  }
+  // Ha egy mászóka minden rúdja a havon (egy síkban) fekszik, a rudak a közös csúcsban összeolvadnak (C.weld;
+  // a zárójelenet kiterített gráfja). Ilyenkor a mélységük majdnem egyforma, így a sorrendjük esetleges lenne:
+  // helyette a fedésben mindig az a rúd látszik, amelynek a tengelye közelebb van (a varrat a két rúd
+  // szögfelezőjén fut; felülről nézve ez pontos), és a középső körvonaluk is kimarad a fedésből.
+  // planar: a rudak akkor is egy síkban vannak, ha nem a havon (a fára repülő dísz)
+  function weldFlat(bars, P, planar) {
+    const flat = e => planar || (e.a[1] < TUBE_R * 1.5 && e.b[1] < TUBE_R * 1.5);
+    if (!bars.every(B => flat(B.e))) return;
+    const dir = (B, i) => {
+      const o = B.e.i === i ? B.b : B.a, d = [o[0] - P[i][0], o[1] - P[i][1]], l = Math.hypot(d[0], d[1]) || 1;
+      return [d[0] / l, d[1] / l];
+    };
+    for (const B of bars) {
+      if (!flat(B.e)) continue;
+      B.cuts = []; B.gaps = [2.1 * B.ra, 2.1 * B.rb];
+      [B.e.i, B.e.j].forEach((i, end) => {
+        const d1 = dir(B, i), r = end ? B.rb : B.ra;
+        for (const O of bars) {
+          if (O === B || !flat(O.e) || (O.e.i !== i && O.e.j !== i)) continue;
+          const d2 = dir(O, i), th = Math.acos(clamp(d1[0] * d2[0] + d1[1] * d2[1], -1, 1));
+          B.cuts.push([P[i], [d1[0] - d2[0], d1[1] - d2[1]]]);              // a felező B felőli oldala marad
+          B.gaps[end] = Math.max(B.gaps[end], r / Math.tan(Math.max(th, 0.1) / 2) + r * 0.6);
+        }
+      });
+    }
+  }
+  // a rúd környéke (téglalap) levágva a félsíkokra: (p - o) · n >= 0
+  function clipBar(ctx, B) {
+    const m = Math.max(B.ra, B.rb) * 2 + 4;
+    let pts = [[Math.min(B.a[0], B.b[0]) - m, Math.min(B.a[1], B.b[1]) - m], [Math.max(B.a[0], B.b[0]) + m, Math.min(B.a[1], B.b[1]) - m],
+      [Math.max(B.a[0], B.b[0]) + m, Math.max(B.a[1], B.b[1]) + m], [Math.min(B.a[0], B.b[0]) - m, Math.max(B.a[1], B.b[1]) + m]];
+    for (const [o, n] of B.cuts) {
+      const out = [], side = p => (p[0] - o[0]) * n[0] + (p[1] - o[1]) * n[1];
+      pts.forEach((p, k) => {
+        const q = pts[(k + 1) % pts.length], sp = side(p), sq = side(q);
+        if (sp >= 0) out.push(p);
+        if ((sp >= 0) !== (sq >= 0)) { const t = sp / (sp - sq); out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); }
+      });
+      pts = out;
+    }
+    ctx.beginPath();
+    pts.forEach((p, k) => (k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+    ctx.closePath(); ctx.clip();
+  }
+  function drawClimber(ctx, C, part, F) {
+    const { P, R, bars, cap, ballZ, ballH } = F;
+    const split = C.zSplit ?? -Infinity;
+    // part: 'all', 'back', 'front', vagy egy mélységsáv: { key, lo, hi, outline } (a zárójelenet rétegei)
+    const keep = h => part === 'all' || (part === 'back' ? h >= split : part === 'front' ? h < split : h >= part.lo && h < part.hi);
+    if (part === 'all' || part === 'back' || part.outline) {
+      ctx.fillStyle = GOLD_EDGE;
+      for (const B of bars) { ctx.beginPath(); capsule(ctx, B.a, B.ra + edgeW(B.ra), B.b, B.rb + edgeW(B.rb)); ctx.fill(); }
+    }
+    const items = bars.filter(B => keep(B.h)).map(B => ({ z: B.z, draw: () => {
+      if (B.cuts) { ctx.save(); clipBar(ctx, B); }
+      barSleeve(ctx, B.a, B.b, B.ra, B.rb, ...(B.gaps || []));
+      barFill(ctx, B);
+      if (B.e.snow) snowOnBar(ctx, B.a, B.b, B.ra, B.rb, B.e.snow.lumps, B.e.snow.t0, B.e.snow.t1, false);
+      if (B.e.bank) snowOnBar(ctx, B.a, B.b, B.ra, B.rb, B.e.bank, 0.04, 0.96, true);
+      if (B.cuts) ctx.restore();
+    } }));
+    C.V.forEach((_, i) => { if (keep(ballH[i])) items.push({ z: ballZ[i] + 1e-3, draw: () => ball(ctx, P[i], R[i], cap[i]) }); });
+    items.sort((p, q) => q.z - p.z);
+    for (const it of items) it.draw();
+  }
+  // hó a rúd tetején, illetve hópárna a földön fekvő rudak előtt
+  function snowOnBar(ctx, A, B, ra, rb, lumps, t0, t1, below) {
+    const L = Math.hypot(B[0] - A[0], B[1] - A[1]), r = (ra + rb) / 2;
+    const n = Math.max(3, Math.round(L * (t1 - t0) / (r * 0.75))), list = [];
+    for (let i = 0; i <= n; i++) {
+      const t = t0 + (t1 - t0) * i / n, p = lerp2(A, B, t), rr = ra + (rb - ra) * t;
+      const end = Math.min(1, Math.min(i, n - i) / 1.5 + 0.35);
+      const q = lumps[i % lumps.length];
+      if (below) list.push([p[0], p[1] + rr * (0.45 + 0.2 * q), rr * (0.75 + 0.3 * q) * end]);
+      else list.push([p[0], p[1] - rr * (0.5 + 0.12 * q), rr * (0.48 + 0.24 * q) * end]);
+    }
+    const ys = list.map(c => c[1]), y0 = Math.min(...ys) - r, y1 = Math.max(...ys) + r;
+    const g = ctx.createLinearGradient(0, y0, 0, y1);
+    g.addColorStop(0, '#ffffff'); g.addColorStop(0.6, '#f4f8fc'); g.addColorStop(1, '#d9e4f1');
+    // ugyanaz, mint a blobs(): halvány körvonal, rajta a hó, csak a körök helyett egy-egy sokszöggel
+    const [edge, body] = rowOutlines(list, rr => Math.max(0.8, rr * 0.08));
+    fillPoly(ctx, edge, 'rgba(130, 155, 190, 0.45)');
+    fillPoly(ctx, body, g);
+  }
+  // Egy sorban (egy szakasz mentén) egymásba lógó körök uniójának körvonala sokszögként, egyszerre a
+  // grow()-val megnövelt körökre (a halvány körvonalhoz) és az eredetiekre. A mozgó kamera miatt a hó
+  // minden képkockán újra kell, és egy egyszerű sokszöget sokkal olcsóbb kitölteni, mint sok kört.
+  function rowOutlines(list, grow) {
+    const a = list[0], b = list[list.length - 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const dx = L > 1e-3 ? (b[0] - a[0]) / L : 1, dy = L > 1e-3 ? (b[1] - a[1]) / L : 0;
+    // a szakaszhoz igazított koordináták: u a szakasz mentén, v rá merőlegesen
+    const C = list.map(([x, y, r]) => { const px = x - a[0], py = y - a[1]; return [px * dx + py * dy, -px * dy + py * dx, r, r + grow(r)]; });
+    let u0 = Infinity, u1 = -Infinity, rMax = 0;
+    for (const [u, , , R] of C) { u0 = Math.min(u0, u - R); u1 = Math.max(u1, u + R); rMax = Math.max(rMax, R); }
+    const n = Math.max(8, Math.ceil((u1 - u0) / 1.2)), top = [], bot = [], topG = [], botG = [];
+    let j0 = 0;
+    for (let k = 0; k <= n; k++) {
+      const u = u0 + (u1 - u0) * k / n;
+      while (j0 < C.length - 1 && C[j0][0] + rMax < u) j0++;
+      let lo = Infinity, hi = -Infinity, loG = Infinity, hiG = -Infinity;
+      for (let j = j0; j < C.length && C[j][0] - rMax <= u; j++) {
+        const [cu, cv, r, R] = C[j], d = u - cu, d2 = d * d;
+        if (d2 < R * R) {
+          const H = Math.sqrt(R * R - d2);
+          if (cv - H < loG) loG = cv - H; if (cv + H > hiG) hiG = cv + H;
+          if (d2 < r * r) { const h = Math.sqrt(r * r - d2); if (cv - h < lo) lo = cv - h; if (cv + h > hi) hi = cv + h; }
+        }
+      }
+      if (lo < hi) { top.push([u, lo]); bot.push([u, hi]); }
+      if (loG < hiG) { topG.push([u, loG]); botG.push([u, hiG]); }
+    }
+    const toScr = ([u, v]) => [a[0] + u * dx - v * dy, a[1] + u * dy + v * dx];
+    return [topG.concat(botG.reverse()).map(toScr), top.concat(bot.reverse()).map(toScr)];
+  }
+  function fillPoly(ctx, pts, style) {
+    if (pts.length < 3) return;
+    ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath(); ctx.fillStyle = style; ctx.fill();
+  }
+
+  /* ---------- manók a mászókákon ----------
+   * Minden manó a saját egységeiben rajzolódik (ezek egyben világ-egységek), a képernyő felé
+   * forduló "kártyaként": egy világbeli horgonypontra (W) a manó egy saját pontja (L) kerül,
+   * a nagyítás a horgony távolságából adódik. */
+  const GNOME = name => window.Pluss.ELVES.find(e => e.name === name).spec;
+  const GS = 1.45;                                   // a manók mérete a világ-egységhez képest
+  const camZ = p => camSpace(p)[2];
+  const midOf = e => mul(add(e.a, e.b), 0.5);
+  const smooth = x => x * x * (3 - 2 * x);
+  const topY = C => Math.max(...C.V.map(v => v[1]));
+  // a felső lap kamerához legközelebbi éle
+  const topFrontEdge = C => C.edges.filter(e => e.a[1] > topY(C) - 1 && e.b[1] > topY(C) - 1)
+    .reduce((b, e) => (camZ(midOf(e)) < camZ(midOf(b)) ? e : b));
+  // a csúcsba futó élek közül a képen leghosszabbnak látszó, alulról felfelé irányítva
+  function apexEdge(C) {
+    const top = topY(C), lenOnScreen = e => { const a = camSpace(e.a), b = camSpace(e.b); return Math.hypot(a[0] / a[2] - b[0] / b[2], a[1] / a[2] - b[1] / b[2]); };
+    const e = C.edges.filter(x => x.a[1] > top - 1 || x.b[1] > top - 1).reduce((b, x) => (lenOnScreen(x) > lenOnScreen(b) ? x : b));
+    return e.a[1] < e.b[1] ? { a: e.a, b: e.b } : { a: e.b, b: e.a };
+  }
+  const lerp3 = (a, b, t) => add(a, mul(sub(b, a), t));
+  // a világ függőlegesének dőlése a képen egy pontban (felülről nézve a kép széle felé nő)
+  const upAngle = p => { const a = project(p), b = project(add(p, [0, 40, 0])); return Math.atan2(b[0] - a[0], a[1] - b[1]); };
+
+  const PLAY = [
+    { climber: 0, name: 'Mézes', act: 'climb', ph: 0.0 },
+    { climber: 1, name: 'Zúzmara', act: 'sit', ph: 1.3 },
+    { climber: 2, name: 'Fenyőke', act: 'hang', ph: 2.1 },
+    { climber: 3, name: 'Hópehely', act: 'jump', ph: 0.5 },
+    { climber: 4, name: 'Csipkebogyó', act: 'cling', ph: 3.0 },
+  ].map(g => {
+    const C = CLIMBERS[g.climber], S = GNOME(g.name);
+    if (g.act === 'climb') {
+      const e = apexEdge(C);
+      // lent a talpa éppen a havon legyen: a mellkasa (a horgonypont) ennyivel van a talpa fölött
+      const chest = -(S.hatY + 16) * GS, t0 = clamp((chest - e.a[1]) / (e.b[1] - e.a[1]), 0.05, 0.4);
+      g.path = [lerp3(e.a, e.b, t0), lerp3(e.a, e.b, 0.72)];
+      C.split = null;                                // a mászóka elején mászik: minden rúd mögötte van
+    } else if (g.act === 'cling') {
+      // az ikozaéder belsejében, a felső lap elülső rúdjába kapaszkodik: az a rúd és a még közelebbiek elé kerülnek.
+      // A rúd bal végéhez közel fog, hogy a jobbra integető keze még a felső háromszög fölött nyúljon ki.
+      const e = topFrontEdge(C), [l, r] = project(e.a)[0] < project(e.b)[0] ? [e.a, e.b] : [e.b, e.a];
+      g.at = lerp3(l, r, 0.22);
+      g.edge = { a: l, b: r };
+      C.split = { at: g.at, off: 5 };
+    } else {
+      const e = topFrontEdge(C);
+      g.at = add(midOf(e), [0, g.act === 'hang' ? 0 : TUBE_R * 0.8, 0]);
+      g.edge = { a: e.a, b: e.b };
+      // a lógó manó a megfogott rúd mögött van: a rúd (és ami még közelebb van) elé kerül a kezének és a sapkájának
+      C.split = { at: g.at, off: g.act === 'hang' ? 5 : -25 };
+    }
+    return { ...g, S };
+  });
+
+  // a manó testtartása a játéka közben egy időpontban; L a manó saját pontja, amely a horgonyra kerül
+  function actPose(g, t) {
+    const S = g.S, F = S.foot, A = S.arm, B = S.body;
+    const P = window.Pluss.pose('idle', t, S);
+    P.noShadow = true;
+    const armEnd = (s, a) => [s * (B.tw * 0.95 + Math.sin(a) * A.len), S.hatY + 3 + Math.cos(a) * A.len];
+    if (g.act === 'sit') {
+      // üldögél a kocka tetején, és lóbálja a lábát: a talp rövid ingán leng előre-hátra a test alja
+      // előtt, így szemből is végig a testhez ér (csak kicsit emelkedik), felülről az előre-hátra lendülés látszik
+      const w = Math.sin(t * 3.4), foot = (s, a) => [s * F.x * 0.8, S.groundY - 5 + 10 * Math.cos(a), s * 0.3 * w, 6 + 10 * Math.sin(a)];
+      P.footL = foot(-1, 0.6 * w);
+      P.footR = foot(1, -0.6 * w);
+      P.armL = P.armR = 0.45;
+      P.pivotY = S.groundY; P.rock = 0.035 * Math.sin(t * 1.7);
+      P.nod = 0.05 * Math.sin(t * 1.7 + 0.5); P.sway += 0.05 * Math.sin(t * 1.7);
+      return { P, L: [0, S.groundY], W: g.at };
+    }
+    if (g.act === 'hang') {
+      // két kézzel lóg a rúdon, és leng, mint az inga
+      const a = Math.PI - 0.42, hand = armEnd(1, a), k = Math.sin(t * 4);
+      P.armL = P.armR = a; P.armsFront = true;
+      P.pivotY = hand[1]; P.rock = 0.15 * Math.sin(t * 2);
+      P.footL = [-F.x * 0.75, -F.h + 3 + 3 * k, 0.25 * k];
+      P.footR = [F.x * 0.75, -F.h + 3 - 3 * k, -0.25 * k];
+      // a sapka kevésbé konyul le, és a lengés nagy részét ellensúlyozza, hogy a bojt végig a rúd fölött maradjon
+      P.flop = -0.08; P.sway = -0.6 * P.rock - 0.05 * Math.sin(t * 2 - 0.7);
+      P.beard = -0.09 * Math.sin(t * 2 - 0.6);
+      return { P, L: [0, hand[1] + 4], W: g.at };      // a kéz kissé a rúd fölé ér, mintha ráfogna
+    }
+    if (g.act === 'cling') {
+      // a mászóka belsejében fél kézzel csimpaszkodik, a másikkal integet
+      const aL = Math.PI - 0.42, hand = armEnd(-1, aL), k = Math.sin(t * 3.1);
+      // magasan, kis ívben integet; a felemelt kar a test kamera felőli oldalán legelöl, a túlsó oldalán leghátul van
+      P.armL = aL; P.armR = 2.55 + 0.22 * Math.sin(t * 7); P.armsFront = true;
+      P.pivot = hand[0]; P.pivotY = hand[1]; P.rock = -0.28 + 0.07 * Math.sin(t * 1.6);
+      P.footL = [-F.x * 0.8, -F.h + 2 + 3 * k, 0.2 * k];
+      P.footR = [F.x * 0.8, -F.h + 2 - 3 * k, -0.2 * k];
+      P.sway = 0.08 * Math.sin(t * 1.6 - 0.6); P.beard = 0.06 * Math.sin(t * 1.6 - 0.5); P.nod = 0.05;
+      return { P, L: [hand[0], hand[1] + 4], W: g.at };   // a kéz kissé a rúd fölé ér, mintha ráfogna
+    }
+    if (g.act === 'jump') {
+      // ugrál a dodekaéder tetején
+      const Pj = window.Pluss.pose('hop', t, S);
+      Pj.noShadow = true;
+      return { P: Pj, L: [0, 0], W: g.at };
+    }
+    // mászik a tetraéder élén: megfordul, háttal hat lépésben felmászik, fent visszafordul és integet,
+    // felénk fordulva lecsúszik, leérkezik (a befejezésnél a köre megáll: lent marad, nem mászik vissza)
+    const tc = g.stopAt === undefined ? t : Math.min(t, g.stopAt), cyc = ((tc % 9) + 9) % 9, TURN = 0.6;
+    // megfordulás: valódi elfordulás a függőleges tengely körül, mindig ugyanabba az irányba
+    const turn = (s, from) => { P.yaw = from + Math.PI * smooth(s); };
+    let u;
+    if (cyc < 6) {
+      if (cyc < TURN) turn(cyc / TURN, 0); else P.yaw = Math.PI;
+      const k = Math.floor(cyc), f = cyc - k, e = f < 0.35 ? 0 : smooth((f - 0.35) / 0.65), ph = Math.PI * (k + e);
+      u = (k + e) / 6;
+      P.armL = 2.45 + 0.35 * Math.cos(ph); P.armR = 2.45 - 0.35 * Math.cos(ph);
+      P.liftL = 3 * Math.max(0, Math.sin(ph)); P.liftR = 3 * Math.max(0, -Math.sin(ph));
+      P.squash = 1 + 0.03 * Math.sin(ph * 2);
+    } else if (cyc < 6 + TURN) {
+      u = 1; P.armL = P.armR = 2.6; turn((cyc - 6) / TURN, Math.PI);
+    } else if (cyc < 7.2) {
+      u = 1; P.armL = 2.6; P.armR = 2.1 + 0.45 * Math.sin(cyc * 9); P.nod = 0.07;
+    } else if (cyc < 7.9) {
+      const q = (cyc - 7.2) / 0.7;
+      u = 1 - q * q; P.armL = P.armR = 2.75; P.flop = -0.25; P.beard = 0.08; P.squash = 1.04;
+    } else {
+      const q = (cyc - 7.9) / 1.1;
+      u = 0; P.squash = 1 - 0.1 * Math.sin(Math.PI * Math.min(1, q * 2.2)); P.flop = 0.15 * Math.sin(Math.PI * Math.min(1, q * 2.2));
+    }
+    const W = lerp3(g.path[0], g.path[1], u);
+    // a test kicsit a rúd felé dől (a kép függőlegeséhez képest, amely felülről nézve ferde lehet)
+    const a = project(g.path[0]), b = project(g.path[1]), lean = clamp((Math.atan2(b[0] - a[0], a[1] - b[1]) - upAngle(W)) * 0.35, -0.3, 0.3);
+    const L = [0, S.hatY + 16];
+    P.pivotY = L[1]; P.rock += lean;
+    return { P, L, W };
+  }
+
+  /* ---------- befejezés ----------
+   * A kamerakör után Mézes először lecsúszik: ekkor a többiek leugranak a mászókájuk elé, Mézes pedig lent
+   * marad. Az utolsó földet érés után 1 s-mal a jelenet megáll, és nem indul újra. */
+  const MEZES = PLAY.find(g => g.act === 'climb');
+  const SLIDE_AT = 7.2;                                        // Mézes körén belül a lecsúszás kezdete (s)
+  const END_SLIDE = Math.ceil((TRACK_LEN - SLIDE_AT + MEZES.ph) / 9) * 9 + SLIDE_AT - MEZES.ph;   // jelenet-idő
+  MEZES.stopAt = END_SLIDE + MEZES.ph + 1.75;                  // a köre itt megáll: leérkezett, áll
+  const JUMP_T = 0.75, JUMP_HOP = 45;                           // a leugrás ideje (s) és a kezdő felugrás
+  const CLIMB_T = 0.7;                                          // a lógó és a csimpaszkodó előbb felmászik a tetejére
+  const JUMP_DELAY = { 'Hópehely': 0, 'Zúzmara': 0.05, 'Fenyőke': 0.15, 'Csipkebogyó': 0.22 };
+  const climbsUp = g => g.act === 'hang' || g.act === 'cling';
+  for (const g of PLAY) if (g !== MEZES) g.jumpAt = END_SLIDE + (JUMP_DELAY[g.name] || 0);
+  const landAt = g => g.jumpAt + (climbsUp(g) ? CLIMB_T : 0) + JUMP_T;
+  const ALL_DOWN = Math.max(END_SLIDE + 0.7, ...PLAY.filter(g => g.jumpAt !== undefined).map(landAt));
+  // amikor mindenki leért: 0,5 s múlva egyenesen előre totyognak a mászókáktól, megfordulnak feléjük,
+  // és 1 s-ig nézik őket; utána 2 s alatt áttűnik a kép a zárójelenet első felvonására (csak a tetraéder a havon)
+  // Mindenki a Zúzmara végpontján átmenő vonalig sétál (a kezdő képen ez vízszintes), és ott fordul meg.
+  // A hosszabb utat szaporább léptekkel, kicsit gyorsabban teszik meg; aki a vonalon kilógna a képből,
+  // előbb oldalt befelé lépked (mindig SIDE_T ideig: a hosszabb utat itt is gyorsabban teszi meg). A terv helyei a kép
+  // méretétől függnek, ezért átméretezéskor újra készül (planWalk); az időpontjai, így a jelenet hossza, nem.
+  const WALK_AT = ALL_DOWN + 0.5, STRAIGHTEN = 0.2, SIDE_T = 1.5, WALK_DIST = 100, BASE_WALK_T = 1.4, TURN_T = 0.8, HOLD_T = 1, FADE_T = 2;
+  let FADE_AT = WALK_AT + 9, END_TIME = FADE_AT + 40;          // a pontos érték a planWalk()-ból jön
+  const CODA_T = 60;                                            // a vége után lejátszva még ennyit állnak (lélegeznek) a manók
+
+  // a leugrás kezdete: az addigi testtartás, a manó talppontja a világban, és hová ér földet (a mászóka elé).
+  // A lógó és a csimpaszkodó előbb a megfogott él tetejére áll (S), és onnan ugrik: így nem megy át a rudakon.
+  function takeoff(g) {
+    const a = actPose(g, g.jumpAt + g.ph), C = CLIMBERS[g.climber];
+    const O = add(a.W, [-a.L[0] * GS, a.L[1] * GS, 0]), zLand = Math.min(...C.V.map(v => v[2])) - 60;
+    const J = { P: a.P, O, from: O, G: [O[0], 0, zLand], t: g.jumpAt, shift0: 0 };
+    if (climbsUp(g)) {
+      const e = g.edge, dx = e.b[0] - e.a[0], u = Math.abs(dx) > 1 ? clamp((O[0] - e.a[0]) / dx, 0.25, 0.75) : 0.5;
+      J.bar = lerp3(e.a, e.b, u);                               // a rúd közepe ott, ahol fellép rá
+      J.S = add(J.bar, [0, TUBE_R * 0.8, 0]);
+      J.from = J.S; J.G = [J.S[0], 0, zLand]; J.t = g.jumpAt + CLIMB_T;
+      J.shift0 = -30;                                           // a tetején állva a megfogott rúd már mögötte van
+    }
+    return J;
+  }
+  // felmászás a mászóka tetejére: a megfogott rúd mögött emelkedik, a keze a rúdon marad, amíg eléri,
+  // aztán fellép a rúd tetejére. Amíg a lába a rúd alatt van, a rúd előtte látszik.
+  function risePose(g, J, t, T) {
+    const S = g.S, F = S.foot, A = J.P, r = clamp((T - g.jumpAt) / CLIMB_T, 0, 1);
+    const P = window.Pluss.pose('idle', t, S);
+    P.noShadow = true;
+    const k = smooth(clamp(r / 0.3, 0, 1)), e = smooth(r);
+    const O = [mixN(J.O[0], J.S[0], e), mixN(J.O[1], J.S[1], e) + 14 * Math.sin(Math.PI * r), mixN(J.O[2], J.S[2], e)];
+    // a kar szöge, amellyel a kéz a rúdnál van (helyi y lefelé nő; a kéz kicsit a rúd közepe fölött fog)
+    const hand = -(J.bar[1] - O[1]) / GS - 4, c = (hand - (S.hatY + 3)) / S.arm.len;
+    const hold = clamp(Math.acos(clamp(c, -1, 1)), 0.35, Math.PI - 0.3);
+    P.armL = mixN(A.armL, hold, k); P.armR = mixN(A.armR, hold, k);
+    P.armsFront = Math.max(P.armL, P.armR) > 1.6 ? true : undefined;
+    P.rock = mixN(A.rock, 0, k); P.pivot = A.pivot || 0; P.pivotY = A.pivotY || 0;
+    const stand = side => [side * F.x, -F.h, 0, 6];
+    P.footL = mixA(A.footL || stand(-1), stand(-1), k);
+    P.footR = mixA(A.footR || stand(1), stand(1), k);
+    P.sway = mixN(A.sway, P.sway, k); P.nod = mixN(A.nod, P.nod, k); P.beard = mixN(A.beard, P.beard, k);
+    P.flop = mixN(A.flop || 0, 0, k);
+    P.squash = 1 + 0.03 * Math.sin(Math.PI * r);
+    // amint a lába a rúd magasságába ér, a rúd mögé kerül (a tetején áll)
+    const shift = -30 * smooth(clamp((O[1] - (J.bar[1] - 20)) / 30, 0, 1));
+    return { P, L: [0, 0], W: O, shift };
+  }
+  const mixN = (a, b, k) => a + (b - a) * k;
+  const mixA = (a, b, k) => a.map((v, i) => mixN(v, b[i] ?? v, k));
+  function jumpPose(g, t, T) {
+    const S = g.S, F = S.foot, J = g.jump || (g.jump = takeoff(g));
+    // a kiinduló testtartás: az addigi játéké, vagy (felmászás után) a rúd tetején álló
+    const A = climbsUp(g) ? (J.PR || (J.PR = risePose(g, J, J.t + g.ph, J.t).P)) : J.P;
+    const s = clamp((T - J.t) / JUMP_T, 0, 1), tg = T - J.t - JUMP_T;                      // tg: földet érés óta
+    const k = smooth(clamp(s / 0.3, 0, 1)), kl = smooth(clamp(tg / 0.3, 0, 1));            // ugrótartásba, majd állásba
+    const P = window.Pluss.pose('idle', t, S);
+    P.noShadow = true;
+    const UP = 2.5, footStand = side => [side * F.x, -F.h, 0, 6], footAir = side => [side * F.x * 0.85, -F.h - 4, 0, 6];
+    // a repülés alatt felemelt kar, kicsit felhúzott láb, egyenes test; földet érve vissza a nyugodt álláshoz
+    P.armL = mixN(mixN(A.armL, UP, k), P.armL, kl);
+    P.armR = mixN(mixN(A.armR, UP, k), P.armR, kl);
+    P.armsFront = Math.max(P.armL, P.armR) > 1.6 ? true : undefined;
+    P.rock = mixN(mixN(A.rock, 0, k), P.rock, kl);
+    P.pivot = A.pivot || 0; P.pivotY = A.pivotY || 0;
+    P.yaw = mixN(A.yaw || 0, 0, k);
+    P.air = mixN(A.air || 0, 0, k);
+    P.liftL = mixN(A.liftL || 0, 0, k); P.liftR = mixN(A.liftR || 0, 0, k);
+    if (kl < 1) {
+      P.footL = mixA(mixA(A.footL || footStand(-1), footAir(-1), k), footStand(-1), kl);
+      P.footR = mixA(mixA(A.footR || footStand(1), footAir(1), k), footStand(1), kl);
+    }
+    P.sway = mixN(A.sway, P.sway, k); P.nod = mixN(A.nod, P.nod, k); P.beard = mixN(A.beard, P.beard, k);
+    const land = Math.sin(Math.PI * clamp(tg / 0.28, 0, 1));                              // földet érés: lelapul, a sapka előrebillen
+    P.flop = mixN(A.flop || 0, 0, k) + (tg < 0 ? -0.18 * Math.sin(Math.PI * s) : 0.12 * land);
+    P.squash = tg < 0 ? mixN(A.squash || 1, 1.04, k) : 1 - 0.1 * land;
+    // pálya: előbb előrelendül (így a domború mászókák oldalát is kikerüli, a belsejükből pedig hamar kijut),
+    // függőlegesen kis felugrás után gyorsulva esik
+    const h = 1 - (1 - s) * (1 - s);
+    const O = J.from, W = [mixN(O[0], J.G[0], h), O[1] * (1 - s * s) + JUMP_HOP * 2.5 * s * (1 - s), mixN(O[2], J.G[2], h)];
+    // a mászóka rúdjai a manó mozgásával együtt kerülnek mögé (a kettéosztás síkja vele halad)
+    return { P, L: [0, 0], W, shift: J.shift0 + splitDepth(W) - splitDepth(O) };
+  }
+  // a földön álló manó a séta kezdetén: testtartás és talppont (Mézes a lecsúszás után, a többiek a leugrás után)
+  function groundState(g) {
+    if (g.ground) return g.ground;
+    const t = WALK_AT + g.ph;
+    if (g === MEZES) { const a = actPose(g, t); return (g.ground = { P: a.P, O: add(a.W, [-a.L[0] * GS, a.L[1] * GS, 0]) }); }
+    const J = g.jump || (g.jump = takeoff(g));
+    return (g.ground = { P: jumpPose(g, t, WALK_AT).P, O: J.G, J });
+  }
+  const WALK_IN_EXTRA = { 'Mézes': 27.5, 'Csipkebogyó': 45 };     // a vonalon ennyivel (világ-egység) beljebb áll
+  const WALK = new Map();                                       // manónként: honnan, befelé hová, a vonal, a szakaszok
+  function planWalk() {
+    // a kezdő kamerával (a frameView után hívjuk): a vonal mélysége és a kép széleinek helye ott
+    const line = groundState(PLAY.find(g => g.name === 'Zúzmara')).O[2] - WALK_DIST;
+    const Wc = canvas.width, margin = 16 * dpr, HALF = 85;      // ráhagyás (képpont), a manó fél szélessége a sapkával (világ)
+    let last = 0;
+    for (const g of PLAY) {
+      const O = groundState(g).O, c = camSpace([O[0], 0, line]), half = view.f * HALF / c[2];
+      const xMin = (margin + half - view.cx) * c[2] / view.f + CAM.pos[0];
+      const xMax = (Wc - margin - half - view.cx) * c[2] / view.f + CAM.pos[0];
+      let x1 = xMin <= xMax ? clamp(O[0], xMin, xMax) : (xMin + xMax) / 2;
+      const extra = WALK_IN_EXTRA[g.name] || 0, xc = (xMin + xMax) / 2;            // néhányan még kicsit beljebb állnak
+      if (extra) x1 += Math.sign(xc - x1) * Math.min(extra, Math.abs(xc - x1));
+      const di = Math.abs(x1 - O[0]), df = Math.max(0, O[2] - line);
+      const tIn = di > 2 ? SIDE_T : 0;
+      const tFw = df > 1 ? Math.max(0.6, BASE_WALK_T + (df - WALK_DIST) / 150) : 0;
+      // lépésszapora: a gyorsabb sétához szaporább totyogás
+      const cadence = v => clamp(v / (WALK_DIST / BASE_WALK_T), 0.8, 1.8), cad = tFw ? cadence(df / tFw) : 1, cadIn = cadence(di / SIDE_T);
+      const plan = { O, x1, line, tIn, tFw, cad, cadIn, fwAt: STRAIGHTEN + tIn, turnAt: STRAIGHTEN + tIn + tFw };
+      WALK.set(g, plan);
+      last = Math.max(last, STRAIGHTEN + SIDE_T + tFw + TURN_T);   // akkor is, ha nem kell oldalaznia: így a hossz nem függ a képtől
+    }
+    FADE_AT = WALK_AT + last + HOLD_T;
+    scheduleActs();                                               // a zárójelenet felvonásai és END_TIME
+  }
+  function walkPose(g, t, T) {
+    const S = g.S, G0 = groundState(g), A = G0.P, p = WALK.get(g), tw = T - WALK_AT;
+    const k = smooth(clamp(tw / STRAIGHTEN, 0, 1));                           // előbb kiegyenesedik
+    const wi = p.tIn ? clamp((tw - STRAIGHTEN) / p.tIn, 0, 1) : 1;            // oldalt befelé (ha kell)
+    const wf = p.tFw ? clamp((tw - p.fwAt) / p.tFw, 0, 1) : 1;                // előre a vonalig
+    const q = clamp((tw - p.turnAt) / TURN_T, 0, 1);                          // ott fordul a mászókák felé
+    // totyogás: minden szakasz elején és végén fokozatosan, fordulás közben kicsit topog
+    const inStep = p.tIn && tw >= STRAIGHTEN && tw < p.fwAt, fwStep = p.tFw && tw >= p.fwAt && tw < p.turnAt;
+    const amp = inStep ? Math.min(1, wi * 6, (1 - wi) * 6) : fwStep ? Math.min(1, wf * 6, (1 - wf) * 6)
+      : tw >= p.turnAt ? 0.5 * Math.sin(Math.PI * q) : 0;
+    const P = window.Pluss.pose('idle', t, S), wad = window.Pluss.pose('waddle', t * (fwStep ? p.cad : inStep ? p.cadIn : 1), S);
+    P.noShadow = true;
+    const blend = (key, def) => mixN(A[key] ?? def, P[key], k);
+    for (const key of ['armL', 'armR', 'sway', 'beard', 'squash', 'nod', 'flop']) P[key] = blend(key, P[key]);
+    if (tw < STRAIGHTEN) {
+      // kiegyenesedés a korábbi forgáspontja körül (így nem ugrik a kép)
+      P.rock = mixN(A.rock, 0, k); P.pivot = A.pivot || 0; P.pivotY = A.pivotY || 0;
+    } else {
+      P.rock = wad.rock * amp; P.pivot = wad.pivot; P.pivotY = 0;
+      P.liftL = wad.liftL * amp; P.liftR = wad.liftR * amp;
+      for (const key of ['armL', 'armR', 'sway', 'beard', 'squash']) P[key] = mixN(P[key], wad[key], amp);
+    }
+    // oldalazás közben kicsit a menetirány felé néz
+    P.yaw = Math.PI * smooth(q) + (inStep ? 0.35 * Math.sign(p.x1 - p.O[0]) * Math.sin(Math.PI * wi) : 0);
+    const O = p.O, W = [mixN(O[0], p.x1, smooth(wi)), 0, mixN(O[2], p.line, smooth(wf))];
+    const st = { P, L: [0, 0], W };
+    if (G0.J) st.shift = G0.J.shift0 + splitDepth(W) - splitDepth(G0.J.from);   // a mászóka rúdjai mind mögötte
+    return st;
+  }
+  function gnomePose(g, t, T) {
+    if (T >= WALK_AT) return walkPose(g, t, T);
+    if (g.jumpAt === undefined || T < g.jumpAt) return actPose(g, t);
+    const J = g.jump || (g.jump = takeoff(g));
+    return climbsUp(g) && T < J.t ? risePose(g, J, t, T) : jumpPose(g, t, T);
+  }
+  const tileNoise = (ctx, x, y, w, h, alpha) => {
+    const N = noiseTile();
+    ctx.save();
+    ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+    ctx.globalCompositeOperation = 'source-atop'; ctx.globalAlpha = alpha;
+    for (let ty = Math.floor(y / N.height) * N.height; ty < y + h; ty += N.height)
+      for (let tx = Math.floor(x / N.width) * N.width; tx < x + w; tx += N.width) ctx.drawImage(N, tx, ty);
+    ctx.restore();
+  };
+  // puha árnyék a havon a manó alatt (a nap irányában vetítve)
+  function gnomeShadow(main, g, st) {
+    const { P, L, W } = st;
+    const c = st.body || add(W, mul([-L[0], L[1] - (g.S.groundY - g.S.body.h * 0.4 - P.air), 0], GS));
+    const g3 = groundShadow(c), gs = project(g3), rx = view.f * 34 * GS / gs[2];
+    if (gs[2] < 50) return;
+    // felülről nézve a talajon fekvő folt kevésbé lapul
+    const el = Math.atan2(CAM.pos[1], Math.hypot(g3[0] - CAM.pos[0], g3[2] - CAM.pos[2])), squash = Math.max(0.32, Math.sin(el) * 1.15);
+    const gg = main.createRadialGradient(gs[0], gs[1], 0, gs[0], gs[1], rx);
+    gg.addColorStop(0, 'rgba(60, 81, 120, 0.2)'); gg.addColorStop(1, 'rgba(60, 81, 120, 0)');
+    main.save(); main.translate(gs[0], gs[1]); main.scale(1, squash); main.translate(-gs[0], -gs[1]);
+    main.fillStyle = gg; main.beginPath(); main.arc(gs[0], gs[1], rx, 0, TAU); main.fill();
+    main.restore();
+  }
+  // Oldalra dőlés (P.lean = { a, px }): a manó a talpa melletti (px, 0, 0) pont körül, a saját z tengelye körül
+  // a szöggel dől. Ezt a motor egyenes manóként, egy másik irányból (yaw, pitch) nézve rajzolja: a dőlés és a
+  // nézet együtt egyetlen forgatás, amely ilyen nézetre, a képsíkban egy elforgatásra (rho) és egy eltolásra
+  // (tu, tv) bomlik. P.yaw és P.pitch az új nézetre változik.
+  function leanView(P) {
+    const cy = Math.cos(P.yaw), sy = Math.sin(P.yaw), cp = Math.cos(P.pitch), sp = Math.sin(P.pitch);
+    const M = [[cy, 0, sy], [-sp * sy, cp, sp * cy], [-cp * sy, -sp, cp * cy]];      // kép x, kép y (le), mélység
+    const c = Math.cos(P.lean.a), s = Math.sin(P.lean.a), px = P.lean.px;
+    const R = M.map(r => [r[0] * c + r[1] * s, -r[0] * s + r[1] * c, r[2]]);           // nézet · dőlés
+    const sp2 = clamp(-R[2][1], -1, 1), cp2 = Math.sqrt(1 - sp2 * sp2) || 1e-9;
+    const yaw2 = Math.atan2(-R[2][0] / cp2, R[2][2] / cp2);
+    const r0 = [Math.cos(yaw2), 0, Math.sin(yaw2)], r1 = [-sp2 * Math.sin(yaw2), cp2, sp2 * Math.cos(yaw2)];
+    P.yaw = yaw2; P.pitch = Math.asin(sp2);
+    return { rho: Math.atan2(-dot(R[0], r1), dot(R[0], r0)), tu: (M[0][0] - R[0][0]) * px, tv: (M[1][0] - R[1][0]) * px };
+  }
+  // egy manó: a filcszemcse csak rá kerülhet, ezért egy kis munkavásznon készül, onnan kerül a képre
+  const scratch = document.createElement('canvas'), sctx = scratch.getContext('2d');
+  function drawGnome(main, g, st) {
+    const { P, L, W } = st;
+    // a kamera ennyire felülről látja ezt a manót (a manó a nézési irányához igazodik)
+    if (P.pitch === undefined) P.pitch = Math.atan2(CAM.pos[1] - W[1], Math.hypot(W[0] - CAM.pos[0], W[2] - CAM.pos[2]));
+    // és ennyire oldalról: a kép szélén állókat a kamera kicsit oldalról látja (a manók a kamera síkja felé néznek)
+    P.yaw = (P.yaw || 0) + Math.atan2(W[0] - CAM.pos[0], W[2] - CAM.pos[2]);
+    // a manó saját horgonypontja (L; a z-je elhagyható) a nézet szerint vetítve kerül a világbeli horgonyra
+    const cy = Math.cos(P.yaw), sy = Math.sin(P.yaw), cp = Math.cos(P.pitch), sp = Math.sin(P.pitch), lz = L[2] || 0;
+    const lx = L[0] * cy + lz * sy, ly = L[1] * cp + (lz * cy - L[0] * sy) * sp;
+    const ln = P.lean ? leanView(P) : { rho: 0, tu: 0, tv: 0 };
+    const s = project(W);
+    if (s[2] < 50) return;
+    // a manó képe a horgony körül a kép ottani függőlegeséhez dől (felülről nézve a kép szélén ferde)
+    const k = view.f * GS / s[2], roll = upAngle(W), cr = Math.cos(roll), sr = Math.sin(roll);
+    const ca = k * Math.cos(roll + ln.rho), sa = k * Math.sin(roll + ln.rho), du = ln.tu - lx, dv = ln.tv - ly;
+    const ox = s[0] + k * (cr * du - sr * dv), oy = s[1] + k * (sr * du + cr * dv);
+    const toScr = (u, v) => [ox + ca * u - sa * v, oy + sa * u + ca * v];
+    const box = [toScr(-130, -250), toScr(130, -250), toScr(130, 50), toScr(-130, 50)];
+    if (st.cane) for (const p of st.cane.view.P) for (const m of [-16, 16]) box.push([p.x + m * k, p.y + m * k]);
+    const x = Math.floor(Math.min(...box.map(p => p[0]))), y = Math.floor(Math.min(...box.map(p => p[1])));
+    const w = Math.ceil(Math.max(...box.map(p => p[0]))) - x, h = Math.ceil(Math.max(...box.map(p => p[1]))) - y;
+    if (x + w < 0 || y + h < 0 || x > main.canvas.width || y > main.canvas.height) return;
+    growCanvas(scratch, w, h);
+    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    sctx.clearRect(0, 0, w, h);
+    sctx.setTransform(ca, sa, -sa, ca, ox - x, oy - y);
+    // a kezében tartott bot: a képe a világból vetül; amíg nincs beakasztva, a manó kezéhez igazodik (free)
+    if (st.cane) P.held = { side: st.side, draw: (c, hand) => {
+      const M = c.getTransform(), p = project(st.cane.hand), f = st.cane.free;
+      const dx = (M.a * hand[0] + M.c * hand[1] + M.e + x - p[0]) * f, dy = (M.b * hand[0] + M.d * hand[1] + M.f + y - p[1]) * f;
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      drawCane(c, st.cane.view, st.cane.runs, dx - x, dy - y);
+    } };
+    window.Pluss.draw(sctx, g.S, P);
+    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    tileNoise(sctx, 0, 0, w, h, 0.55);
+    main.drawImage(scratch, 0, 0, w, h, x, y, w, h);
+  }
+  // egy mászóka része (hátsó vagy elülső) előre megrajzolva, a befoglaló téglalapjára vágva
+  // (a vásznak megmaradnak: a kamera mozgása közben minden képkockán újra készülnek)
+  function climberSprite(C, part, F) {
+    const P = F.P, r = Math.max(...F.R), m = r * 3 + 8;
+    const W = bctx.canvas.width, H = bctx.canvas.height;
+    const x0 = Math.max(-2, Math.floor(Math.min(...P.map(p => p[0])) - m)), y0 = Math.max(-2, Math.floor(Math.min(...P.map(p => p[1])) - m));
+    const x1 = Math.min(W + 2, Math.ceil(Math.max(...P.map(p => p[0])) + m)), y1 = Math.min(H + 2, Math.ceil(Math.max(...P.map(p => p[1])) + m));
+    if (x1 <= x0 || y1 <= y0 || P.some(p => p[2] < 50)) return null;
+    const key = '_' + (part.key || part) + 'Canvas';
+    const c = C[key] || (C[key] = document.createElement('canvas')), w = x1 - x0, h = y1 - y0;
+    growCanvas(c, w, h);
+    const g = c.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, Math.max(w, c.usedW || 0), Math.max(h, c.usedH || 0));   // ezen kívül már üres
+    c.usedW = w; c.usedH = h;
+    g.translate(-x0, -y0);
+    drawClimber(g, C, part, F);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    tileNoise(g, 0, 0, w, h, 0.1);
+    return { c, x: x0, y: y0, w, h };
+  }
+  // a munkavásznak tartalékkal nőnek: közelítéskor különben szinte minden képkockán újra lefoglalódnának
+  function growCanvas(c, w, h) {
+    if (c.width >= w && c.height >= h) return;
+    c.width = Math.max(c.width, Math.ceil(w * 1.25 / 64) * 64);
+    c.height = Math.max(c.height, Math.ceil(h * 1.25 / 64) * 64);
+  }
+  const drawSprite = (ctx, S) => { if (S) ctx.drawImage(S.c, 0, 0, S.w, S.h, S.x, S.y, S.w, S.h); };
+  // a mászókák hátulról előre; mindegyiknél: hátsó rész, a rajta játszó manó, elülső rész.
+  // Így egy manó a közelebbi szomszéd mászóka mögé is helyesen kerül.
+  let ORDER = [], SCENE = CLIMBERS;                 // SCENE: a tájon álló mászókák (az utójátékban a laposak)
+
+  /* ---------- a kamerától függő, de a manók mozgásától független kép ---------- */
+  const shadowLayer = document.createElement('canvas'), shctx = shadowLayer.getContext('2d');
+  function render(ctx, W, H) {
+    treeBudget = fullRender ? Infinity : 6;                 // átméretezés után minden fa a pontos méretét kapja
+    fullRender = false;
+    const yh = view.horizon;
+    if (yh > -10) { sky(ctx, W, H, yh); mountains(ctx, W, H, yh); }
+    snowfield(ctx, W, H, yh);
+
+    // árnyékok külön rétegen, hogy az átfedések ne sötétedjenek
+    shadowFit();
+    const sx = shctx;
+    sx.clearRect(0, 0, W, H);
+    sx.fillStyle = '#3c5178';
+    for (const T of TREES) {
+      const { bx, by, hw, Z } = treeShape(T);
+      if (Z < 50 || hw < 2) continue;
+      if (T.direct) { softTreeShadow(sx, T); continue; }
+      const tip = project(groundShadow([T.x, T.h * 0.95, T.z])), half = hw * 0.26;
+      sx.beginPath(); sx.moveTo(bx - half, by); sx.lineTo(tip[0], tip[1]); sx.lineTo(bx + half, by); sx.closePath(); sx.fill();
+    }
+    for (const C of SCENE) if (!C.lifted) climberShadow(C);
+    ctx.save(); ctx.globalAlpha = 0.2; ctx.drawImage(shadowLayer, 0, 0); ctx.restore();
+
+    // a fák távolság szerint (mind a mászókák mögött állnak); a növő fenyőnél az ágai elejének távolsága szerint
+    const tz = T => camZ([T.x, 0, T.z]) - (T.ahead || 0);
+    for (const T of [...TREES].sort((a, b) => tz(b) - tz(a))) drawTree(ctx, T);
+    grain(ctx, W, H, 0.1);
+
+    ORDER = SCENE.map((C, i) => i).sort((i, j) => camZ([SCENE[j].x, 0, SCENE[j].z]) - camZ([SCENE[i].x, 0, SCENE[i].z]));
+    renderSprites();
+  }
+  // a vándorló fenyő árnyéka puha folt (nagyra nőve az éles szélű háromszög a havon sávnak látszana): a tövénél,
+  // kicsit a nap árnyékirányába tolva, a talajon fekvő ellipszisként
+  function softTreeShadow(sx, T) {
+    const c = project(groundShadow([T.x, T.h * 0.3, T.z]));
+    if (c[2] < 50) return;
+    const rx = view.f * T.h * 0.32 / c[2];
+    const el = Math.atan2(CAM.pos[1], Math.hypot(T.x - CAM.pos[0], T.z - CAM.pos[2])), squash = Math.max(0.12, Math.sin(el));
+    const g = sx.createRadialGradient(c[0], c[1], 0, c[0], c[1], rx);
+    g.addColorStop(0, 'rgba(60, 81, 120, 1)'); g.addColorStop(0.5, 'rgba(60, 81, 120, 0.6)'); g.addColorStop(1, 'rgba(60, 81, 120, 0)');
+    sx.save(); sx.translate(c[0], c[1]); sx.scale(1, squash); sx.translate(-c[0], -c[1]);
+    sx.fillStyle = g; sx.beginPath(); sx.arc(c[0], c[1], rx, 0, TAU); sx.fill();
+    sx.restore(); sx.fillStyle = '#3c5178';
+  }
+  const shadowFit = () => { if (shadowLayer.width !== W || shadowLayer.height !== H) { shadowLayer.width = W; shadowLayer.height = H; } };
+  // egy mászóka árnyéka a havon (a közös árnyékrétegre)
+  function climberShadow(C) {
+    for (const e of C.edges) {
+      const a = project(groundShadow(e.a)), b = project(groundShadow(e.b));
+      if (a[2] < 50 || b[2] < 50) continue;
+      shctx.beginPath(); capsule(shctx, a, view.f * TUBE_R * 1.1 / a[2], b, view.f * TUBE_R * 1.1 / b[2]); shctx.fill();
+    }
+  }
+  // a mászókák hátsó és elülső része; a kettéosztás síkja a leugró manóval együtt halad (splitShift)
+  function renderSprites() {
+    for (const C of SCENE) {
+      C.zSplit = C.split ? splitDepth(C.split.at) + C.split.off + (C.splitShift || 0) : -Infinity;
+      const F = climberFrame(C);
+      C.back = climberSprite(C, 'back', F);
+      C.front = C.split ? climberSprite(C, 'front', F) : null;
+    }
+  }
+
+  /* ---------- zárójelenet: felvonások ----------
+   * A jelenet végén a kép áttűnik egy mászókára (felvonás): egyedül áll a havon, 30°-os rálátással, fák, más
+   * mászókák, manók, hóesés és a rúdjain hó nélkül. Abból az irányból látjuk, ahonnan a kezdő kamera, így az
+   * áttűnés olyan, mintha ráközelítenénk; álló képen hosszabb gyújtótávval, hogy a horizont a kép fölé kerüljön.
+   * Utána az alsó lap minden csúcsánál, sugárirányban néhány lépéssel kijjebb feltűnik egy manó: az, aki ezen a
+   * mászókán játszott, és véletlenszerűen választott társai. Odatotyognak, megfordulnak, oldalra dőlve fél kézzel
+   * megfogják a csúcsot, és kifelé húzzák. A mászóka közben úgy alakul át, ahogy a kiterites.html alapbeállításaival
+   * (rugós elrendezés, késés nélkül; itt 8 s alatt): az alsó csúcsok sugárirányban kicsúsznak, a többi csúcs a
+   * rugós egyensúlyi helyére csúszik és a havon fekszik le, a végén a test síkgráfja (Schlegel-diagramja) fekszik
+   * a havon. A kamera a húzás első 2 s-ában még áll, utána hátrébb húzódik, és jobbról kerülni kezdi. Széthúzás
+   * után a manók felegyenesednek, és kifelé indulva eltűnnek; a kamera a középpont fölé repül, és felülről nézve
+   * 2 s-ig áll. Utána 2 s alatt áttűnik a kép a következő felvonásra (sorban mind az öt mászóka: tetraéder, kocka,
+   * oktaéder, dodekaéder, ikozaéder), az utolsó után jön az utójáték. (A kerek, rövid karú manók elöl nem érnek le a
+   * földig, oldalra dőlve viszont igen.) A dodekaéder és az ikozaéder az alsó lapja fölött kihasasodik, ott a csúcs
+   * mellett állva belelógnának a rudakba: ezeknél távolabb állnak meg, a mászóka felé dőlnek, és egy-egy cukorbottal
+   * akasztják be és húzzák a csúcsot (act.cane). */
+  const FINAL = { pitch: Math.PI / 6, fill: 0.36 };   // fill: a befoglaló gömb sugara a kép rövidebb oldalához
+  // A menet egy felvonás kezdetétől (a zárókép elérésétől, act.start) számítva (s). walkIn: ennyivel kijjebb
+  // tűnnek fel, exitD: ennyit mennek kifelé, amíg eltűnnek (világ-egység). A széthúzás után felegyenesednek (rise),
+  // kifelé indulnak (exit), a kamera pedig közben a középpont fölé repül (fly), és ott áll (hold). A húzás elején a
+  // kamera camStill ideig még áll, csak utána kezd hátrébb húzódni és kerülni (orbit).
+  function finTimes(own) {
+    const F = { camA: 0.3, camAT: 2, appear: 0.5, appearT: 1, stagger: 0.15, walk: 1.9, walkT: 1.7, walkIn: 110,
+      turnT: 0.8, grabT: 0.7, pause: 0.2, pullT: 8, camStill: 2, riseT: 0.5, exitT: 1.6, exitD: 90, flyT: 2.5, holdT: 2, ...own };
+    F.turn = F.walk + F.walkT; F.grab = F.turn + F.turnT; F.pull = F.grab + F.grabT + F.pause;
+    F.orbit = F.pull + F.camStill;
+    F.rise = F.fly = F.pull + F.pullT; F.exit = F.rise + F.riseT; F.top = F.fly + F.flyT;
+    F.len = F.top + F.holdT;
+    return F;
+  }
+  const FIN = finTimes();
+  // A dodekaéder és az ikozaéder az alsó lapja fölött kihasasodik: ott a manók távolabb állnak meg, és cukorbottal
+  // akasztják be a csúcsot (act.cane); az akasztás tovább tart.
+  const FIN_CANE = finTimes({ camAT: 1.5, walkIn: 90, grabT: 1.5, riseT: 0.8 });
+  const V_REF = WALK_DIST / BASE_WALK_T;                           // a szokásos sétatempó (világ-egység/s)
+  const TOP_PITCH = Math.PI / 2 - 0.002;                          // pontosan felülről a horizont végtelen messze lenne
+  const SPREAD_K = 2.7 / 0.9510565163;                            // kiterites.html: a végső külső kör (R_OUT) / a köré írt gömb (R_CIRC)
+  const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
+
+  // Egy felvonás a ci-edik mászókával. A végső (rugós, Tutte-) elrendezés: az alsó lap csúcsai a lap közepétől
+  // SPREAD_K · (köré írt gömb) / (alsó lap köré írt köre)-szeres távolságba kerülnek, a többi csúcs a szomszédai
+  // átlagába (mint a kiterites.html tutteLayout-ja), és mind a havon fekszik.
+  function makeAct(ci) {
+    const C = CLIMBERS[ci], player = PLAY.find(g => g.climber === ci).name, cane = C.solid === 'dodekaeder' || C.solid === 'ikozaeder';
+    const low = C.V.map((v, i) => i).filter(i => C.V[i][1] < TUBE_R * 1.5);                 // az alsó lap csúcsai
+    const cb = mul(low.reduce((a, i) => add(a, C.V[i]), [0, 0, 0]), 1 / low.length);           // az alsó lap közepe
+    const mid = mul(C.V.reduce((a, v) => add(a, v), [0, 0, 0]), 1 / C.V.length);              // a test közepe
+    const rb = Math.hypot(C.V[low[0]][0] - cb[0], C.V[low[0]][2] - cb[2]);
+    const spread = SPREAD_K * len(sub(C.V[0], mid)) / rb;
+    const nb = C.V.map(() => []);
+    for (const e of C.edges) { nb[e.i].push(e.j); nb[e.j].push(e.i); }
+    const V1 = C.V.map((v, i) => low.includes(i) ? [cb[0] + (v[0] - cb[0]) * spread, cb[1], cb[2] + (v[2] - cb[2]) * spread] : [cb[0], cb[1], cb[2]]);
+    for (let it = 0; it < 600; it++) C.V.forEach((v, i) => {
+      if (low.includes(i)) return;
+      V1[i] = [nb[i].reduce((s, j) => s + V1[j][0], 0) / nb[i].length, cb[1], nb[i].reduce((s, j) => s + V1[j][2], 0) / nb[i].length];
+    });
+    const yaw = (c => Math.atan2(c[0] - CAM0.pos[0], c[2] - CAM0.pos[2]))(boxCenter(C));
+    const fh = [Math.sin(yaw), 0, Math.cos(yaw)];                 // a kamera vízszintes nézési iránya
+    // a kerülés szöge (negatív: a kamera jobbra halad): a végén a gráf egyik külső éle legyen vízszintesen alul
+    // (mint a kiterites.html felülnézetében); a lehetséges végirányok közül a 100°-os kerüléshez legközelebbi
+    let turn = 0;
+    for (const e of C.edges) {
+      if (!low.includes(e.i) || !low.includes(e.j)) continue;
+      const n = norm([(V1[e.i][0] + V1[e.j][0]) / 2 - cb[0], 0, (V1[e.i][2] + V1[e.j][2]) / 2 - cb[2]]);
+      const d = ((Math.atan2(-n[0], -n[2]) - yaw) % TAU + TAU) % TAU - TAU;
+      if (!turn || Math.abs(d + 1.75) < Math.abs(turn + 1.75)) turn = d;
+    }
+    const base = document.createElement('canvas'), still = document.createElement('canvas');
+    return {
+      C, player, cane, fin: cane ? FIN_CANE : FIN, low, cb, V1, yaw, fh, right: [fh[2], 0, -fh[0]], turn, start: 0, gnomes: [], spreadPts: [], shots: null,
+      // az átalakulás e ∈ [0, 1] állapotában (e: a húzás haladása smoothstep szerint, mint a kiterites.html-ben)
+      shapeAt: e => C.V.map((v, i) => [v[0] + (V1[i][0] - v[0]) * e, cb[1] + (v[1] - cb[1]) * (1 - e), v[2] + (V1[i][2] - v[2]) * e]),
+      // az alakváltó példány, saját vásznakkal, hó nélkül; ha kiterült, a rudak a csúcsokban összeolvadnak
+      live: { ...C, weld: true, edges: C.edges.map(e => ({ ...e, snow: null, bank: null })) },
+      base, bctx: base.getContext('2d'), baseKey: '', still, sctx: still.getContext('2d'), stillReady: false,
+    };
+  }
+  const ACTS = CLIMBERS.map((C, ci) => makeAct(ci));               // sorban mind az öt mászóka
+  for (const act of ACTS) act.offsets = placeGnomes(act);
+  function shapeLive(act, e) {
+    const L = act.live;
+    L.V = act.shapeAt(e);
+    for (const ed of L.edges) { ed.a = L.V[ed.i]; ed.b = L.V[ed.j]; }
+  }
+  // a felvonások kezdete (a zárókép elérése), az utójátéké és a jelenet vége; a planWalk() hívja, ha megvan FADE_AT
+  function scheduleActs() {
+    ACTS.forEach((act, k) => { act.start = k ? ACTS[k - 1].start + ACTS[k - 1].fin.len + FADE_T : FADE_AT + FADE_T; });
+    EPI.at = ACTS[ACTS.length - 1].start + ACTS[ACTS.length - 1].fin.len + FADE_T;      // utána az utójáték
+    EPI.glide = EPI.at + EPI.hold;
+    EPI.arrive = EPI.glide + EPI.glideT;
+    ORNS.forEach((o, k) => {
+      o.hop = k ? ORNS[k - 1].hung + EPI.nextDelay : EPI.arrive + EPI.hopDelay;
+      o.fly = o.hop + EPI.flyDelay; o.hung = o.fly + EPI.flyT; o.cam = o.fly - EPI.camLead;
+      o.hopEnd = o.hop + HOP_T * Math.ceil((o.hung + 0.5 - o.hop) / HOP_T);
+    });
+    const end = ORNS[ORNS.length - 1];
+    EPI.turn = Math.max(end.hopEnd, end.hung + EPI.settle);
+    END_TIME = EPI.turn + EPI.backT;
+  }
+
+  // fogás: a manó a csúcs felőli talpa körül oldalra dől, és a felőle eső, lelógó karja a gömbre ér.
+  // s: melyik oldalán van a csúcs (+1: a manó saját x tengelye felé). A dőlés szögét úgy keressük, hogy a keze
+  // közepe HAND_Y magasan, a gömb tetején legyen. (A kerek, rövid karú manók elöl nem érnek le a földig.)
+  const HAND_Y = 17;
+  function gripOf(S, s) {
+    const A = S.arm, px = s * S.foot.x, aG = 1.0;
+    const arm = a => [s * (S.body.tw * 0.95 + Math.sin(a) * A.len), S.hatY + 3 + Math.cos(a) * A.len, 0];
+    const leanPt = (p, lam) => {
+      const c = Math.cos(s * lam), sn = Math.sin(s * lam), x = p[0] - px;
+      return [px + x * c - p[1] * sn, x * sn + p[1] * c, p[2]];
+    };
+    let lo = 0, hi = 1.2;
+    for (let k = 0; k < 40; k++) { const m = (lo + hi) / 2; if (-leanPt(arm(aG), m)[1] * GS > HAND_Y) lo = m; else hi = m; }
+    return { px, aG, lam: lo, arm, leanPt };
+  }
+  /* ---------- cukorbot ----------
+   * Egyenes szár, a végén félkör alakú kampó (cukorpálca). A saját síkjában: a szár a nyelétől az a irányban megy, a
+   * kampó a -b oldalra hajlik. A manó a nyél végétől grip-re fogja; a kampó közepe a kezétől mindig reach távol van.
+   * Világ-egységben: len a szár hossza, R a kampó sugara (a rúd tengelyéig), r a bot sugara, hook a kampó íve; a
+   * kampót lift-tel a végső helye fölül engedi le, és a húzás végén ugyanennyivel emeli ki. */
+  const CANE = { len: 160, grip: 30, R: 20, r: 6, hook: Math.PI * 0.86, stripe: 23, lift: 46 };
+  CANE.reach = Math.hypot(CANE.len - CANE.grip, CANE.R); CANE.th = Math.atan2(CANE.R, CANE.len - CANE.grip);
+  // a tengelyvonal pontjai a bot síkjában: [szár menti hely, oldalirány, ívhossz a nyéltől]
+  const CANE_PTS = (() => {
+    const { len: l, R, hook } = CANE, P = [];
+    for (let k = 0; k < 6; k++) P.push([l * k / 6, 0, l * k / 6]);
+    for (let k = 0; k <= 12; k++) { const p = hook * k / 12; P.push([l + R * Math.sin(p), R * (Math.cos(p) - 1), l + R * p]); }
+    return P;
+  })();
+  // Hova akad a kampó, hogy a bot ne menjen át a rudakon: a kampó közepének helye a csúcstól [kifelé, oldalra, fel],
+  // és a bot síkjának oldalra dőlése (rad) a húzás e állapotában, az e szerinti kulcsok között simán. Az oldal a manóhoz
+  // igazodik (finGnome, sg): a szár a csúcsból kifelé induló rúd mellett, a manó keze felől jön.
+  // Dodekaéder: végig az alsó él belső oldalán, a csúcs és a befelé dőlő rúd közti résben (az oldalra tolás a manó
+  // irányával, side-dal nő). Ikozaéder: először a kifelé dőlő meredek rudat kapja el, aztán, ahogy az lefekszik, a
+  // csúcs fölé kerül; a síkgráf csúcsában már nincs rés, ott a kampó vége a rudakon fekszik fel (caneAt).
+  // over: honnan engedi le.
+  const HOOKS = {
+    dodekaeder: { side: 16, over: [-10, 18, 3 + CANE.lift, 0.2], keys: [[0, -10, 14, 3, 0.2]] },
+    ikozaeder: { side: 0, over: [-4, 20, 28 + CANE.lift, 0.2],
+      keys: [[0, -3, 7, 28, 0.8], [0.2, -4, 6, 28, 0.8], [0.4, -14, 7, 38, 0.6], [0.6, -8, 6, 24, 0.4], [0.75, -6, 5, 18, 0.4]] },
+  };
+  const mixAll = (a, b, t) => a.map((x, i) => mixN(x, b[i], t));
+  function hookKey(H, e) {
+    const K = H.keys, i = K.findIndex(k => k[0] > e);
+    if (i < 1) return (i ? K[K.length - 1] : K[0]).slice(1);
+    return mixAll(K[i - 1], K[i], smooth((e - K[i - 1][0]) / (K[i][0] - K[i - 1][0]))).slice(1);
+  }
+  // A hand kézben tartott bot, ha a kampója közepe v irányban van a kéztől (q: merre essen a szár a kampó közepéhez
+  // képest). A pontjai a világban, a hó alá süllyedő vége nélkül; a kampó a bars rudaknál is véget ér (felfekszik rájuk).
+  function caneAt(hand, v, q, bars) {
+    const hit = w => Math.min(...bars.map(([p, d]) => len(sub(sub(w, p), mul(d, clamp(dot(sub(w, p), d) / dot(d, d), 0, 1)))))) - TUBE_R - CANE.r + 2;
+    const q1 = norm(sub(q, mul(v, dot(q, v)))), c = Math.cos(CANE.th), s = Math.sin(CANE.th);
+    const a = add(mul(v, c), mul(q1, s)), b = add(mul(v, -s), mul(q1, c)), out = [];
+    for (const [x, y, l] of CANE_PTS) {
+      const w = add(hand, add(mul(a, x - CANE.grip), mul(b, y)));
+      const prev = out[out.length - 1];
+      if (prev && l > CANE.len) {
+        let k = w[1] < 0 ? prev.w[1] / (prev.w[1] - w[1]) : 1;
+        const h = hit(w);
+        if (h < 0) { const h0 = Math.max(0, hit(prev.w)); k = Math.min(k, h0 / (h0 - h)); }
+        if (k < 1) { out.push({ w: lerp3(prev.w, w, k), l: mixN(prev.l, l, k) }); break; }
+      }
+      out.push({ w, l });
+    }
+    return out;
+  }
+  // a bot képe a mostani kamerával
+  function caneView(pts) {
+    const P = pts.map(p => { const q = project(p.w); return { x: q[0], y: q[1], z: q[2], l: p.l }; });
+    P.forEach((p, k) => {
+      const a = P[Math.max(0, k - 1)], b = P[Math.min(P.length - 1, k + 1)], dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1e-6;
+      p.nx = -dy / L; p.ny = dx / L;
+    });
+    return { P, r: view.f * CANE.r / P[CANE_PTS.length >> 2].z };
+  }
+  // A k-adik szakaszt eltakaró rudak (F: a mászóka képi adatai): a képen fedik egymást, és a fedésben a rúd van közelebb.
+  function barsOver(V, k, F) {
+    const a = V.P[k - 1], b = V.P[k], out = [], ux = b.x - a.x, uy = b.y - a.y, uu = ux * ux + uy * uy || 1e-9;
+    F.bars.forEach((B, i) => {
+      const [p, q] = [B.a, B.b], m = V.r + Math.max(B.ra, B.rb) + 2;
+      if (Math.max(a.x, b.x) + m < Math.min(p[0], q[0]) || Math.min(a.x, b.x) - m > Math.max(p[0], q[0])
+        || Math.max(a.y, b.y) + m < Math.min(p[1], q[1]) || Math.min(a.y, b.y) - m > Math.max(p[1], q[1])) return;
+      // a két tengely képének egymáshoz legközelebbi pontjai
+      const vx = q[0] - p[0], vy = q[1] - p[1], vv = vx * vx + vy * vy || 1e-9, wx = a.x - p[0], wy = a.y - p[1];
+      const uv = ux * vx + uy * vy, uw = ux * wx + uy * wy, vw = vx * wx + vy * wy, D = uu * vv - uv * uv;
+      let s = D > 1e-6 * uu * vv ? clamp((uv * vw - vv * uw) / D, 0, 1) : 0.5, t = (uv * s + vw) / vv;
+      if (t < 0 || t > 1) { t = clamp(t, 0, 1); s = clamp((uv * t - uw) / uu, 0, 1); }
+      if (Math.hypot(wx + ux * s - vx * t, wy + uy * s - vy * t) < m && mixN(p[2], q[2], t) < mixN(a.z, b.z, s)) out.push(i);
+    });
+    return out;
+  }
+  function drawCane(ctx, V, runs, dx = 0, dy = 0) {
+    const { P, r } = V, e = edgeW(r), last = P.length - 1;
+    const at = l => {
+      let k = 1;
+      while (k < last && P[k].l < l) k++;
+      const a = P[k - 1], b = P[k], t = clamp((l - a.l) / (b.l - a.l || 1), 0, 1);
+      return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, nx: a.nx + (b.nx - a.nx) * t, ny: a.ny + (b.ny - a.ny) * t };
+    };
+    ctx.save(); ctx.translate(dx, dy); ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
+    for (const [i0, i1] of runs) {
+      const ends = [i0 === 0 ? P[0] : null, i1 === last ? P[last] : null].filter(Boolean);
+      const line = (w, style, ox = 0, oy = 0, caps = false) => {
+        ctx.beginPath();
+        for (let k = i0; k <= i1; k++) (k === i0 ? ctx.moveTo(P[k].x + ox, P[k].y + oy) : ctx.lineTo(P[k].x + ox, P[k].y + oy));
+        ctx.lineWidth = w; ctx.strokeStyle = style; ctx.stroke();
+        if (!caps) return;
+        ctx.fillStyle = style;
+        for (const p of ends) { ctx.beginPath(); ctx.arc(p.x, p.y, w / 2, 0, TAU); ctx.fill(); }
+      };
+      line(2 * (r + e), '#8e3a3c', 0, 0, true);
+      line(2 * r, '#fbf3ea', 0, 0, true);
+      // ferde piros csíkok (a bot köré csavarodnak)
+      const l0 = P[i0].l, l1 = P[i1].l, sl = CANE.stripe * 0.2, cl = l => clamp(l, l0, l1);
+      ctx.fillStyle = '#cf2f33'; ctx.beginPath();
+      for (let l = -CANE.stripe; l < P[last].l + CANE.stripe; l += CANE.stripe) {
+        const c = [cl(l - sl), cl(l + CANE.stripe * 0.5 - sl), cl(l + CANE.stripe * 0.5 + sl), cl(l + sl)];
+        if (c[1] - c[0] < 0.5 && c[2] - c[3] < 0.5) continue;
+        c.map(at).forEach((p, k) => {
+          const o = k < 2 ? -r * 0.98 : r * 0.98;
+          (k ? ctx.lineTo(p.x + p.nx * o, p.y + p.ny * o) : ctx.moveTo(p.x + p.nx * o, p.y + p.ny * o));
+        });
+        ctx.closePath();
+      }
+      ctx.fill();
+      line(r, 'rgba(96, 40, 44, 0.2)', r * 0.26, r * 0.42);        // árnyékos alja
+      line(r * 0.42, 'rgba(255, 255, 255, 0.6)', -r * 0.22, -r * 0.36);   // csillanás a tetején
+    }
+    ctx.restore();
+  }
+  // a bot (a from-adik ponttól) filcszemcsével, közvetlenül a képre, a már kirajzolt mászóka fölé; ahol egy közelebbi
+  // rúd takarja, onnan kimarad
+  function paintCane(main, V, from, F) {
+    const last = V.P.length - 1;
+    if (from >= last) return;
+    const m = V.r * 2 + 4, xs = V.P.map(p => p.x), ys = V.P.map(p => p.y);
+    const x = Math.floor(Math.min(...xs) - m), y = Math.floor(Math.min(...ys) - m);
+    const w = Math.ceil(Math.max(...xs) + m) - x, h = Math.ceil(Math.max(...ys) + m) - y;
+    growCanvas(scratch, w, h);
+    sctx.setTransform(1, 0, 0, 1, 0, 0); sctx.clearRect(0, 0, w, h);
+    const over = [];
+    for (let k = from + 1; k <= last; k++) over[k] = barsOver(V, k, F);
+    for (let k = from + 1, k1; k <= last; k = k1 + 1) {
+      k1 = k;
+      while (k1 < last && over[k1 + 1].join() === over[k].join()) k1++;
+      sctx.save();
+      for (const i of over[k]) {
+        const B = F.bars[i], e = edgeW(Math.max(B.ra, B.rb));
+        sctx.beginPath(); sctx.rect(0, 0, w, h);
+        capsule(sctx, [B.a[0] - x, B.a[1] - y], B.ra + e, [B.b[0] - x, B.b[1] - y], B.rb + e);
+        sctx.clip('evenodd');
+      }
+      drawCane(sctx, V, [[k - 1, k1]], -x, -y);
+      sctx.restore();
+    }
+    tileNoise(sctx, 0, 0, w, h, 0.4);
+    main.drawImage(scratch, 0, 0, w, h, x, y, w, h);
+  }
+  function caneShadow(sx, pts) {
+    const P = pts.map(p => project(groundShadow(p.w)));
+    if (P.some(p => p[2] < 50)) return;
+    sx.lineCap = sx.lineJoin = 'round'; sx.strokeStyle = '#3c5178'; sx.lineWidth = 2 * view.f * CANE.r / P[0][2];
+    sx.beginPath(); P.forEach((p, k) => (k ? sx.lineTo(p[0], p[1]) : sx.moveTo(p[0], p[1]))); sx.stroke();
+  }
+  // Húzás bottal: a manó a csúcs felé (lam > 0) vagy onnan elfelé (lam < 0) dől, mindig a dőlés felőli talpa körül;
+  // a csúcs felőli karja a szögével a nyél felé nyúlik. in: a beakasztáskor, out: a húzás közben.
+  const HAUL = { in: { lam: 0.4, a: 1.45 }, out: { lam: -0.2, a: 1.2 } };
+  function haulOf(S, s) {
+    const A = S.arm;
+    const arm = a => [s * (S.body.tw * 0.95 + Math.sin(a) * A.len), S.hatY + 3 + Math.cos(a) * A.len, 0];
+    const px = lam => (lam >= 0 ? s : -s) * S.foot.x;
+    const leanPt = (p, lam) => {
+      const c = Math.cos(s * lam), sn = Math.sin(s * lam), x0 = px(lam), x = p[0] - x0;
+      return [x0 + x * c - p[1] * sn, x * sn + p[1] * c, p[2]];
+    };
+    return { arm, px, leanPt };
+  }
+
+  // Hol áll a manó a csúcs mellett (o: a csúcstól a manó felé), felvonásonként egyszer, a manóktól függetlenül.
+  // Kívül áll, lehetőleg a képen vízszintesen a csúcstól: így a csúcs felé dőlése a képsíkban látszik (a kamera
+  // felé vagy tőle elfelé dőlve összerövidülne). A sűrű csúcsoknál (dodekaéder) a manók ne lógjanak egymásba: aki
+  // a szomszédja helyére kerülne, inkább másfelé áll.
+  function placeGnomes(act) {
+    if (act.cane) return placeHaul(act);
+    const SIDE = 86, GAP = 105, placed = [], out = {};
+    for (const vi of act.low) {
+      const b = act.C.V[vi], u = norm([b[0] - act.cb[0], 0, b[2] - act.cb[2]]), tg = [-u[2], 0, u[0]];
+      const cands = [act.right, mul(act.right, -1)].filter(o => dot(o, u) >= 0);
+      for (let k = -12; k <= 12; k++) cands.push(add(mul(u, Math.cos(k * Math.PI / 24)), mul(tg, Math.sin(k * Math.PI / 24))));
+      let best = null;
+      for (const o of cands) {
+        const G = add([b[0], 0, b[2]], mul(o, SIDE)), A = add(G, mul(u, FIN.walkIn));
+        const room = Math.min(Infinity, ...placed.map(p => Math.min(Math.hypot(G[0] - p.G[0], G[2] - p.G[2]), Math.hypot(A[0] - p.A[0], A[2] - p.A[2]))));
+        const score = room >= GAP ? 10 + Math.abs(dot(o, act.right)) : room / GAP;
+        if (!best || score > best.score) best = { score, o, G, A };
+      }
+      placed.push(best); out[vi] = best.o;
+    }
+    return out;
+  }
+  // Bottal a manók távolabb, nagyjából sugárirányban állnak. Az irányokat (±50°-on belül) együtt választjuk: a képen
+  // se takarják egymást, se feltűnéskor, se a fogásnál, és lehetőleg vízszintesen álljanak a csúcsuktól.
+  function placeHaul(act) {
+    const SIDE = 212, cands = act.low.map(vi => {
+      const b = act.C.V[vi], u = norm([b[0] - act.cb[0], 0, b[2] - act.cb[2]]), tg = [-u[2], 0, u[0]], out = [];
+      for (let k = -4; k <= 4; k++) {
+        const o = add(mul(u, Math.cos(k * 0.22)), mul(tg, Math.sin(k * 0.22))), G = add(b, mul(o, SIDE)), A = add(G, mul(u, act.fin.walkIn));
+        const img = p => [dot(sub(p, act.cb), act.right), 0.5 * dot(sub(p, act.cb), act.fh)];       // a képen: jobbra, felfelé
+        out.push({ o, at: [G, A].map(img), score: 40 * Math.abs(dot(o, act.right)) - 6 * Math.abs(k) });
+      }
+      return out;
+    });
+    // két manó képe (a dőléssel együtt kb. 150 széles, 230 magas) mennyire takarja egymást
+    const clash = (p, q) => p.at.reduce((s, a, j) => s + Math.max(0, 1 - Math.abs(a[0] - q.at[j][0]) / 150) * Math.max(0, 1 - Math.abs(a[1] - q.at[j][1]) / 230), 0);
+    let best = { score: -Infinity, pick: null };
+    const go = (k, pick, score) => {
+      if (k === cands.length) { if (score > best.score) best = { score, pick: [...pick] }; return; }
+      for (const c of cands[k]) go(k + 1, [...pick, c], score + c.score - 300 * pick.reduce((s, p) => s + clash(p, c), 0));
+    };
+    go(0, [], 0);
+    return Object.fromEntries(act.low.map((vi, k) => [vi, best.pick[k].o]));
+  }
+  // A k-adik manó a vi csúcsnál. Arra néz, amerre húz (előre totyog), vagy ha a húzás oldalirányú, a kamera felé,
+  // és oldalazva totyog; a csúcs mindig az oldalán van.
+  function finGnome(act, name, vi, k) {
+    const S = GNOME(name), b = act.C.V[vi], u = norm([b[0] - act.cb[0], 0, b[2] - act.cb[2]]);   // kifelé
+    const o = act.offsets[vi], p = [-o[2], 0, o[0]], pu = dot(p, u);
+    const f = Math.abs(pu) > 0.25 ? mul(p, Math.sign(pu)) : dot(p, act.fh) < 0 ? p : mul(p, -1);
+    const xw = [-f[2], 0, f[0]], s = dot(xw, o) > 0 ? -1 : 1;      // a manó x tengelye a világban; a csúcs ezen az oldalán
+    const grip = act.cane ? null : gripOf(S, s), haul = act.cane ? haulOf(S, s) : null;
+    const side = grip && Math.abs(GS * grip.leanPt(grip.arm(grip.aG), grip.lam)[0]);
+    const D = Math.hypot(act.V1[vi][0] - b[0], act.V1[vi][2] - b[2]);   // ennyit húzza
+    // bottal: a dőlés és a kar a húzás e állapotában (az elején a csúcs felől hátradől; közben alig lép)
+    const body = e => { const m = smooth(clamp(e * D / 100, 0, 1)), { in: I, out: O } = HAUL; return { lam: mixN(I.lam, O.lam, m), a: mixN(I.a, O.a, m) }; };
+    // a kampó helye (hub) és a bot síkja (q: merre esik a szár a kampó közepétől) a húzás e állapotában, hk-val (0–1)
+    // leengedve; a csúcsba futó rudak (bars). sg: melyik oldalra; amerre a manó a sugáriránytól áll (dodekaéder), vagy
+    // amelyik oldalon séta közben a keze van, így forduláskor a bot nem söpör át a kifelé induló rúdon.
+    const HK = HOOKS[act.C.solid], tg = [-u[2], 0, u[0]], st = dot(o, tg), sg = HK && HK.side && Math.abs(st) > 0.05 ? Math.sign(st) : -s;
+    const hook = (e, hk = 1) => {
+      const V = act.shapeAt(e), b = V[vi], k1 = hookKey(HK, e), k0 = e < 0.5 ? HK.over : [k1[0], k1[1], k1[2] + CANE.lift, k1[3]];
+      const [x, z, y, r] = mixAll(k0, k1, hk);
+      return { hub: add(add(b, mul(u, x)), add(mul(tg, sg * (z + HK.side * Math.abs(st))), [0, y, 0])),
+        q: add([0, Math.cos(r), 0], mul(p, sg * Math.sin(r))),
+        bars: act.C.edges.filter(d => d.i === vi || d.j === vi).map(d => [b, sub(V[d.i === vi ? d.j : d.i], b)]) };
+    };
+    // a talppontja, ha a kezében (vagy a botja kampójában) a vi csúcs van, a húzás e állapotában
+    const ground = e => {
+      if (grip) { const p = act.shapeAt(e)[vi]; return add([p[0], 0, p[2]], mul(o, side)); }
+      const { lam, a } = body(e), h = haul.leanPt(haul.arm(a), lam), { hub } = hook(e), hy = -GS * h[1] - hub[1];
+      return add([hub[0], 0, hub[2]], mul(o, Math.sqrt(CANE.reach ** 2 - hy * hy) + GS * s * h[0]));
+    };
+    const aIn = Math.atan2(-u[0], -u[2]), aOut = Math.atan2(f[0], f[2]), aU = Math.atan2(u[0], u[2]);
+    return { name, S, vi, k, ph: 0.4 + k * 1.7, u, o, xw, s, grip, haul, body, hook, ground, G0: ground(0), aIn,
+      turn: wrapA(aOut - aIn), out: wrapA(aU - aOut), D };          // a rövidebb úton fordul
+  }
+  const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  // egy álló manó befoglaló pontjai a G talppont körül (a kamera keretezéséhez)
+  const finColumn = G => [[G[0] - 60, 0, G[2]], [G[0] + 60, 0, G[2]], [G[0], 0, G[2] - 60], [G[0], 0, G[2] + 60], [G[0], 250, G[2]]];
+  // felvonásonként az ott játszó manó és véletlen társai, véletlen csúcsokra (indításkor és minden újrakezdéskor)
+  function pickFinale() {
+    for (const act of ACTS) {
+      const others = PLAY.map(g => g.name).filter(n => n !== act.player), verts = shuffle([...act.low]);
+      const names = [act.player, ...shuffle(others).slice(0, act.low.length - 1)];
+      act.gnomes = names.map((n, k) => finGnome(act, n, verts[k], k));
+      act.spreadPts = [...act.V1, ...act.gnomes.flatMap(fg => finColumn(fg.ground(1)))];   // a húzás végén
+    }
+  }
+  pickFinale();
+
+  // egy manó a felvonásban: testtartás, horgony, a teste közepe (árnyék, takarás) és az átlátszósága
+  function finPose(act, fg, T) {
+    const S = fg.S, tau = T - act.start, t = T + fg.ph, FIN = act.fin;
+    const P = window.Pluss.pose('idle', t, S);
+    P.noShadow = true;
+    const qw = clamp((tau - FIN.walk) / FIN.walkT, 0, 1), qt = clamp((tau - FIN.turn) / FIN.turnT, 0, 1);
+    const qg = clamp((tau - FIN.grab) / FIN.grabT, 0, 1), qp = clamp((tau - FIN.pull) / FIN.pullT, 0, 1);
+    const qr = clamp((tau - FIN.rise) / FIN.riseT, 0, 1), qx = clamp((tau - FIN.exit) / FIN.exitT, 0, 1);
+    // feltűnik, és kifelé menet eltűnik
+    const alpha = smooth(clamp((tau - FIN.appear - fg.k * FIN.stagger) / FIN.appearT, 0, 1))
+      * (1 - smooth(clamp((tau - FIN.exit - 0.2) / (FIN.exitT - 0.2), 0, 1)));
+    const e = smooth(qp);                                          // a húzás állapota
+    let G = fg.G0, step = 0, stepT = t;
+    if (tau < FIN.turn) {
+      // befelé totyog a csúcshoz (a lépések üteme a megtett úthoz igazodik)
+      const d = FIN.walkIn * smooth(qw), v = FIN.walkIn * 6 * qw * (1 - qw) / FIN.walkT;
+      G = add(fg.G0, mul(fg.u, FIN.walkIn - d)); step = clamp(v / (0.4 * V_REF), 0, 1); stepT = d / V_REF;
+    } else if (tau < FIN.pull) {
+      step = 0.5 * Math.sin(Math.PI * qt);                       // fordulás közben topog
+    } else if (tau < FIN.exit) {
+      // húzás: a talppontja a csúcs mellett marad, totyog vele (utána ott egyenesedik fel)
+      G = fg.ground(e);
+      let d = fg.D * e, v = fg.D * 6 * qp * (1 - qp) / FIN.pullT;
+      if (fg.haul) { d = len(sub(G, fg.G0)); v *= clamp(len(sub(fg.ground(Math.min(1, e + 0.01)), G)) / (0.01 * fg.D), 0, 1); }
+      step = 0.6 * clamp(v / (0.35 * V_REF), 0, 1); stepT = d / V_REF;
+    } else {
+      // kifelé indul, gyorsulva
+      const d = FIN.exitD * Math.pow(qx, 1.6), v = 1.6 * FIN.exitD * Math.pow(qx, 0.6) / FIN.exitT;
+      G = add(fg.ground(1), mul(fg.u, d)); step = clamp(v / (0.4 * V_REF), 0, 1); stepT = d / V_REF;
+    }
+    if (step > 0) {
+      const wad = window.Pluss.pose('waddle', stepT, S);
+      P.rock = wad.rock * step; P.pivot = wad.pivot; P.liftL = wad.liftL * step; P.liftR = wad.liftR * step;
+      for (const key of ['armL', 'armR', 'sway', 'beard', 'squash']) P[key] = mixN(P[key], wad[key], step);
+    }
+    // a világbeli nézési irányból: befelé jön, a húzás irányába fordul, végül kifelé
+    const face = fg.aIn + fg.turn * smooth(qt) + fg.out * smooth(clamp(qx / 0.4, 0, 1));
+    P.yaw = Math.PI - face;
+    if (fg.haul) return canePose(act, fg, { P, G, face, step, alpha, qt, qg, qr, e, tau });
+    let L = [0, 0, 0], body = [0, S.groundY - S.body.h * 0.4, 0];
+    const kg = smooth(qg) * (1 - smooth(qr));                       // fogás, majd felegyenesedés
+    if (kg > 0) {
+      // fogás: dől, a csúcs felőli karja a gömbre ér, a másikkal egyensúlyoz; a horgony a fogó kézre csúszik
+      const lam = fg.grip.lam * kg, side = fg.s > 0 ? 'armR' : 'armL', other = fg.s > 0 ? 'armL' : 'armR';
+      const a = mixN(P[side], fg.grip.aG, kg), h0 = fg.grip.arm(a);
+      P[side] = a; P[other] = mixN(P[other], S.arm.rest + 0.45, kg);
+      P.lean = { a: fg.s * lam, px: fg.grip.px };
+      L = mul(fg.grip.leanPt(h0, lam), kg); body = fg.grip.leanPt(body, lam);
+      if (step > 0) { P.pivot = h0[0]; P.pivotY = h0[1]; }         // totyogás közben a fogó keze körül billeg
+    }
+    const toW = v => [G[0] + GS * v[0] * fg.xw[0], -GS * v[1], G[2] + GS * v[0] * fg.xw[2]];
+    return { P, L, W: toW(L), body: toW(body), alpha, grip: kg };
+  }
+  // Ugyanez bottal: a kampó előre, a csúcs felé mutat; fogáskor a manó a csúcs felé dől és nyújtja a karját, a kampó
+  // a csúcs fölé nyúlik, majd a csúcs mögött a hóba ereszkedik (hook). A húzás elején hátradől, aztán totyogva húzza;
+  // a végén kiemeli a kampót, és a vállára véve indul kifelé.
+  function canePose(act, fg, o) {
+    const { S, haul, s } = fg, { P, G, face, qt, qg, qr, tau } = o;
+    const out = smooth(qr), kg = smooth(clamp(qg / 0.65, 0, 1)) * (1 - smooth(clamp((qr - 0.25) / 0.75, 0, 1)));   // dőlés, nyújtás
+    const hook = smooth(clamp((qg - 0.55) / 0.45, 0, 1)) * (1 - smooth(clamp(qr / 0.5, 0, 1)));                       // a kampó leengedve
+    const side = s > 0 ? 'armR' : 'armL', other = s > 0 ? 'armL' : 'armR', b = fg.body(o.e), lam = b.lam * kg;
+    P[side] = mixN(Math.max(P[side], S.arm.rest + 0.2), b.a, kg); P[other] = mixN(P[other], S.arm.rest + 0.5, kg);
+    P.squash = mixN(P.squash, 1, kg);
+    const h0 = haul.arm(P[side]), h = haul.leanPt(h0, lam), X = [-Math.cos(face), 0, Math.sin(face)];
+    const toW = v => [G[0] + GS * v[0] * X[0], -GS * v[1], G[2] + GS * v[0] * X[2]];
+    if (kg > 0) P.lean = { a: s * lam, px: haul.px(lam) };
+    if (o.step > 0 && kg > 0.99) { P.pivot = h0[0]; P.pivotY = h0[1]; }   // húzás közben a keze körül billeg
+    // a bot iránya: séta közben előre és kicsit felfelé; aztán a csúcsra, a végén a vállra
+    const hand = toW(h), { hub, q, bars } = fg.hook(o.e, hook), before = tau < act.fin.pull;
+    const d = before ? mul(fg.u, -1) : norm([hub[0] - hand[0], 0, hub[2] - hand[2]]);
+    const aim = norm(sub(hub, hand)), rest = norm(add(d, [0, before ? 0.12 : 0.9, 0]));
+    const c = before ? smooth(qt) : 1 - out, v = norm(lerp3(rest, aim, c));
+    const L = mul(h, kg), body = haul.leanPt([0, S.groundY - S.body.h * 0.4, 0], lam);
+    return { P, L, W: toW(L), body: toW(body), alpha: o.alpha, grip: 0, side: s > 0 ? 'R' : 'L',
+      cane: { pts: caneAt(hand, v, q, bars), hand, hooked: kg >= 0.6, free: 1 - smooth(clamp(kg / 0.6, 0, 1)) } };
+  }
+
+  // Kamera: a záróképről a manók feltűnésekor hátrébb húzódik; a húzás elején jobbról kerülni kezdi a mászókát,
+  // és követi a kiterülő gráfot; utána a középpont fölé repül, és felülről nézve áll meg, úgy elforgatva, hogy a
+  // gráf egyik külső éle vízszintesen alul legyen (mint a kiterites.html felülnézetében). A keretezést képkockánként
+  // illesztjük (fitShot), így a kerülés közben sem lóg ki semmi.
+  const yawAt = (act, tau) => act.yaw + act.turn * smooth(clamp((tau - act.fin.orbit) / (act.fin.top - act.fin.orbit), 0, 1));
+  const pitchAt = (act, tau) => FINAL.pitch + (TOP_PITCH - FINAL.pitch) * smooth(clamp((tau - act.fin.fly) / act.fin.flyT, 0, 1));
+  let FIN_F = 1;
+  const finShot = (T, dist, yaw, pitch = FINAL.pitch) => ({ T, yaw, pitch, dist, shift: 0 });
+  // az a beállítás, amelyen a pontok a kép közepén, a széleitől és a lejátszósávtól távol férnek el;
+  // fix: a nézett pont (T) marad, csak a távolság igazodik
+  const frameBox = () => ({ mx: 16 * dpr + W * 0.03, top: Math.max(H * 0.1, 64 * dpr), bot: 84 * dpr });
+  // a pontok a mostani kamerával mind a kereten belül vannak-e (fél képpontnyi ráhagyással)
+  function inFrame(pts) {
+    const { mx, top, bot } = frameBox();
+    return pts.every(p => { const q = project(p); return q[2] > 1 && q[0] >= mx - 0.5 && q[0] <= W - mx + 0.5 && q[1] >= top - 0.5 && q[1] <= H - bot + 0.5; });
+  }
+  function fitShot(pts, T, yaw, pitch = FINAL.pitch, fix = false) {
+    const { mx, top, bot } = frameBox();
+    const sp = Math.sin(pitch), up = [sp * Math.sin(yaw), Math.cos(pitch), sp * Math.cos(yaw)], right = [Math.cos(yaw), 0, -Math.sin(yaw)];
+    const box = (T, d) => {
+      applyShot(finShot(T, d, yaw, pitch), W, H);
+      const b = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const p of pts) {
+        const q = project(p);
+        if (q[2] < 1) return null;
+        b[0] = Math.min(b[0], q[0]); b[1] = Math.min(b[1], q[1]); b[2] = Math.max(b[2], q[0]); b[3] = Math.max(b[3], q[1]);
+      }
+      return b;
+    };
+    let dist = 1000;
+    for (let it = 0; it < 4; it++) {
+      let lo = 100, hi = 40000;
+      for (let k = 0; k < 40; k++) {
+        const m = (lo + hi) / 2, b = box(T, m);
+        if (b && b[0] >= mx && b[2] <= W - mx && b[1] >= top && b[3] <= H - bot) hi = m; else lo = m;
+      }
+      dist = hi;
+      if (fix) break;
+      const b = box(T, dist), dx = (b[0] + b[2]) / 2 - W / 2, dy = (b[1] + b[3]) / 2 - (top + H - bot) / 2;
+      T = add(T, add(mul(right, dx * dist / view.f), mul(up, -dy * dist / view.f)));
+    }
+    return { T, dist };
+  }
+  // a kép méretétől függ: átméretezéskor a planWalk() után hívjuk
+  function planFinale() {
+    const f0 = view.f;
+    // álló képen a 30°-os dőlés mellett a horizont is belelógna: ilyenkor hosszabb gyújtótávval (és messzebbről)
+    FIN_F = view.f = Math.max(f0, (H / 2 + 24 * dpr) / Math.tan(FINAL.pitch));
+    for (const act of ACTS) {
+      const T0 = boxCenter(act.C), R = Math.max(...act.C.V.map(v => len(sub(v, T0))));
+      // a manók helyei mind az öt manóval (a választás véletlen): feltűnéskor és a fogáskor
+      const gather = [...act.C.V];
+      for (const vi of act.low) for (const g of PLAY) {
+        const fg = finGnome(act, g.name, vi, 0);
+        gather.push(...finColumn(add(fg.G0, mul(fg.u, act.fin.walkIn))), ...finColumn(fg.G0));
+      }
+      act.shots = { still: { T: T0, dist: FIN_F * R / (FINAL.fill * Math.min(W, H)) }, A: fitShot(gather, [act.cb[0], 90, act.cb[2]], act.yaw) };
+      act.stillReady = false; act.baseKey = '';
+    }
+    EPI.outroReady = false;
+    view.f = f0;
+  }
+  // a kamera a felvonás tau idejében (view.f = FIN_F mellett hívandó)
+  function finaleShot(act, tau) {
+    const { still, A } = act.shots, FIN = act.fin, yaw = yawAt(act, tau), pitch = pitchAt(act, tau), cb = act.cb;
+    const a = smooth(clamp((tau - FIN.camA) / FIN.camAT, 0, 1));
+    let T = lerp3(still.T, A.T, a), dist = mixN(still.dist, A.dist, a);
+    // a húzás eleji állás után hátrébb húzódik; 1 s-mal a húzás vége előtt már a végső gráfot keretezi, így a
+    // kiterülő gráf végig a képen marad
+    const b = smooth(clamp((tau - FIN.orbit) / (FIN.pullT - FIN.camStill - 1), 0, 1)), c = smooth(clamp((tau - FIN.fly) / FIN.flyT, 0, 1));
+    if (b > 0) { const B = fitShot(act.spreadPts, [cb[0], 60, cb[2]], yaw); T = lerp3(T, B.T, b); dist = mixN(dist, B.dist, b); }
+    if (c > 0) {
+      // a középpont fölé: a gráf közepe a kép közepére kerül (mint a kiterites.html-ben)
+      const C = fitShot(act.V1, cb, yaw, pitch, true); T = lerp3(T, C.T, c); dist = mixN(dist, C.dist, c);
+    }
+    return finShot(T, dist, yaw, pitch);
+  }
+
+  // a felvonás egy képkockája a g vászonra; a háttér (hómező) csak akkor készül újra, ha a kamera elmozdult
+  function paintAct(g, act, t) {
+    const tau = t - act.start, f0 = view.f, FIN = act.fin;
+    view.f = FIN_F;
+    const shot = finaleShot(act, tau);
+    applyShot(shot, W, H);
+    const key = [...shot.T, shot.dist, shot.yaw, shot.pitch].map(v => v.toFixed(4)).join();
+    if (key !== act.baseKey || act.base.width !== W || act.base.height !== H) {
+      if (act.base.width !== W || act.base.height !== H) { act.base.width = W; act.base.height = H; }
+      act.bctx.setTransform(1, 0, 0, 1, 0, 0);
+      snowfield(act.bctx, W, H, view.horizon);                    // a horizont a kép fölött van: ég és hegyek nem kellenek
+      grain(act.bctx, W, H, 0.1);
+      act.baseKey = key;
+    }
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.drawImage(act.base, 0, 0);
+    const L = act.live;
+    shapeLive(act, smooth(clamp((tau - FIN.pull) / FIN.pullT, 0, 1)));
+    shadowFit(); shctx.clearRect(0, 0, W, H); shctx.fillStyle = '#3c5178';
+    climberShadow(L);
+    const shown = act.gnomes.map(fg => ({ fg, st: finPose(act, fg, t) })).filter(x => x.st.alpha > 0);
+    for (const { st } of shown) if (st.cane) { shctx.globalAlpha = st.alpha; caneShadow(shctx, st.cane.pts); shctx.globalAlpha = 1; }
+    g.save(); g.globalAlpha = 0.2; g.drawImage(shadowLayer, 0, 0); g.restore();
+    for (const { fg, st } of shown) { g.globalAlpha = st.alpha; gnomeShadow(g, fg, st); st.depth = splitDepth(st.body); }
+    g.globalAlpha = 1;
+    // a mászóka rétegekben, a manók közé: a manók hátulról előre, mindegyik előtt a nála messzebbi rudak.
+    // A fogott gömb a fogó manó elé, a keze alá kerül. Aki a húzás elején a mászóka kamera felőli oldalán áll, végig a
+    // csúcsába futó rudak előtt van: a csúcs fölé dőlve a sapkája különben a kocka függőleges rúdja mögé kerülne, és
+    // amikor a kamera már körbejárt, a rúd vége a testén látszana.
+    shown.sort((p, q) => q.st.depth - p.st.depth);
+    const F = climberFrame(L);
+    if (!act.cane) for (const { fg, st } of shown) if (dot(fg.u, act.fh) < -0.5)
+      for (const B of F.bars) if (B.e.i === fg.vi || B.e.j === fg.vi) {
+        B.h = Math.max(B.h, st.depth + 1e-3);
+        for (const v of [B.e.i, B.e.j]) F.ballH[v] = Math.max(F.ballH[v], B.h);   // a csuklógömb a rudak alatt marad
+      }
+    if (act.cane) { paintHaul(g, act, shown, F); view.f = f0; return; }
+    for (const { fg, st } of shown) if (st.grip > 0.5) F.ballH[fg.vi] = st.depth + 1e-3;
+    let hi = Infinity;
+    shown.forEach(({ fg, st }, j) => {
+      drawSprite(g, climberSprite(L, { key: 'L' + j, lo: st.depth, hi, outline: j === 0 }, F));
+      g.globalAlpha = st.alpha; drawGnome(g, fg, st); g.globalAlpha = 1;
+      hi = st.depth;
+    });
+    drawSprite(g, climberSprite(L, { key: 'L' + shown.length, lo: -Infinity, hi, outline: !shown.length }, F));
+    view.f = f0;
+  }
+
+  // Bottal a manók mindig a mászókán kívül állnak: aki a kamera felőli oldalán, az egész mászóka előtt, a többi mögötte
+  // rajzolódik (egy függőleges sík választja el őket a mászókától). A beakasztott bot a mászóka fölé, de a közelebbi
+  // rudak mögé kerül (paintCane); a manóval csak a keze felőli része rajzolódik.
+  function paintHaul(g, act, shown, F) {
+    const L = act.live, cb = act.cb, NEAR = 4;                      // CANE_PTS indexe: innen a kampóig esik a mászókára
+    for (const { st } of shown) {
+      const n = norm([st.body[0] - cb[0], 0, st.body[2] - cb[2]]), far = p => (p[0] - cb[0]) * n[0] + (p[2] - cb[2]) * n[2];
+      st.front = far(CAM.pos) > (Math.max(...L.V.map(far)) + far(st.body)) / 2;
+      st.cane.view = caneView(st.cane.pts);
+      st.cane.runs = [[0, st.front && st.cane.hooked ? NEAR : st.cane.pts.length - 1]];
+    }
+    const gnome = ({ fg, st }) => { g.globalAlpha = st.alpha; drawGnome(g, fg, st); g.globalAlpha = 1; };
+    const back = shown.filter(x => !x.st.front), front = shown.filter(x => x.st.front);
+    back.forEach(gnome);
+    drawSprite(g, climberSprite(L, { key: 'L0', lo: -Infinity, hi: Infinity, outline: true }, F));
+    for (const { st } of shown) if (st.cane.hooked) paintCane(g, st.cane.view, st.front ? NEAR - 1 : NEAR, F);
+    front.forEach(gnome);
+  }
+
+  /* ---------- utójáték: vissza a tájra ----------
+   * Az utolsó felvonás után a kép 2 s alatt visszatűnik a kezdő tájra, a kezdő kamerával. A manók ott állnak, ahol
+   * a séta végén: háttal, a mászókák felé fordulva. A mászókák a helyükön vannak, de laposra nyomva: a felvonásokban
+   * kiterített síkgráf, a saját alapterületükre összenyomva (a külső csúcsai a köré írt gömb sugarán, a kiterített
+   * méretben egymásba lógnának), hó nélkül. Kicsit később a háttérből egy fenyő a kép közepe felé úszik, a mászókák
+   * mögé, közben a tízszeresére nő (a képből is kilóg), és ott megáll. Utána 1 s-mal a bal szélső manó ugrálni kezd,
+   * újabb 1 s múlva a mászókája felrepül a fára, és dísz lesz belőle; a kamera közben hátrébb húzódik, hogy látsszon,
+   * hova kerül. Aztán balról jobbra sorban a többi manó és mászóka ugyanígy: a következő nextDelay-jel azután kezd
+   * ugrálni, hogy az előző dísz a helyére ért. Ha az utolsó dísz is elcsendesedett, a manók balról jobbra, turnGap
+   * eltolással megfordulnak, és a néző felé állnak; közben a kamera backT alatt visszatér a kezdő képre. Ekkor van vége
+   * a jelenetnek (END_TIME, a csúszkán 100 %), de lejátszva még CODA_T ideig így állnak, lélegeznek. Az időpontok (s, jelenet-idő; a scheduleActs() számolja): at az
+   * áttűnés vége, glide a fa indulása, arrive az érkezése, turn a megfordulás kezdete; díszenként (ORNS) hop az
+   * ugrálás kezdete, fly a felrepülés, hung a dísz megérkezése, cam a kamera indulása. */
+  const EPI = { at: 0, glide: 0, turn: 0, hold: 1, glideT: 6, grow: 10, hopDelay: 1, flyDelay: 1, flyT: 2.5, nextDelay: 0.5, camLead: 0.5, camT: 3,
+    settle: 1.5, turnGap: 0.12, backT: 3, outro: document.createElement('canvas'), outroReady: false };
+  const HOP_T = 1.2;                                  // a motor ugrás-mozdulatának egy köre (s)
+  EPI.octx = EPI.outro.getContext('2d');
+  const FLAT = ACTS.map(act => {
+    const { C, V1, cb } = act, k = 1 / SPREAD_K;
+    const V = V1.map(v => [cb[0] + (v[0] - cb[0]) * k, cb[1], cb[2] + (v[2] - cb[2]) * k]);
+    return { ...C, V, weld: true, split: null, splitShift: 0, edges: C.edges.map(e => ({ ...e, a: V[e.i], b: V[e.j], snow: null, bank: null })) };
+  });
+  // a vándorló fenyő: a távoli fák közül a legmagasabb, amely a kezdő képen a közepétől kicsit oldalt (minden
+  // képarányon a képen belül) áll, és útközben egyetlen másik fán sem halad át (a talajon mért távolsága
+  // mindegyiktől nagyobb a kettejük alsó ágainak fél szélességénél; különben a mélység szerinti sorrend
+  // váltásakor átugrana rajta). A célja a lapos mászókák mögött, a kép közepén: a kezdő kamera a kép közepén
+  // mindig ugyanazt az irányt mutatja, a kép méretétől függetlenül.
+  const PINE = (() => {
+    setCam(CAM0.pos, CAM0.yaw, CAM0.pitch);
+    const r = p => { const q = camSpace(p); return q[0] / q[2]; }, rs = CLIMBERS.flatMap(C => C.V.map(r));
+    const x0 = Math.min(...rs), x1 = Math.max(...rs), rc = (x0 + x1) / 2, hw = (x1 - x0) / 2;
+    const z1 = Math.max(...FLAT.flatMap(C => C.V.map(v => v[2]))) + 160, xe = rc * camSpace([0, 0, z1])[2] + CAM0.pos[0];
+    const off = T => Math.abs(r([T.x, 0, T.z]) - rc) / hw;
+    const clear = T => TREES.every(O => {
+      if (O === T) return true;
+      const dx = xe - T.x, dz = z1 - T.z, k = clamp(((O.x - T.x) * dx + (O.z - T.z) * dz) / (dx * dx + dz * dz), 0, 1);
+      return Math.hypot(O.x - T.x - dx * k, O.z - T.z - dz * k) > 0.32 * (T.h + O.h);
+    });
+    const T = TREES.filter(T => T.z >= 2300 && off(T) > 0.2 && off(T) < 0.6 && clear(T)).reduce((b, T) => (T.h > b.h ? T : b));
+    T.direct = true;
+    return { T, x0: T.x, z0: T.z, h0: T.h, x1: xe, z1 };
+  })();
+  // a kezdő táj az utójátékban: a fa a helyére (t-től függően), és a jelenet a lapos mászókákkal
+  function epiState(t) {
+    const e = t >= EPI.at - FADE_T, p = e ? smoother(clamp((t - EPI.glide) / EPI.glideT, 0, 1)) : 0;
+    PINE.T.x = mixN(PINE.x0, PINE.x1, p); PINE.T.z = mixN(PINE.z0, PINE.z1, p);
+    // közeledve nő; a fák sorrendjében az ágai eleje számít (a többlet-szélessége előrébb hozza), így egyik fán
+    // sem ugrik át, amikor elhalad mellette
+    PINE.T.h = PINE.h0 * mixN(1, EPI.grow, p); PINE.T.ahead = 0.3 * (PINE.T.h - PINE.h0); PINE.T.fog0 = e;
+    SCENE = e ? FLAT : CLIMBERS;
+    for (const C of FLAT) C.lifted = null;
+    if (e) for (const o of ORNS) if (o.live && t >= o.fly) FLAT[o.ci].lifted = o;
+    return e;
+  }
+  // a táj, rajta az utolsó felvonás utolsó (álló, egyszer elkészített) képe halványodva
+  function paintEpilogue(t) {
+    paintScene(t);
+    const fade = smooth(clamp((t - (EPI.at - FADE_T)) / FADE_T, 0, 1));
+    if (fade >= 1) return;
+    const last = ACTS[ACTS.length - 1];
+    if (!EPI.outroReady) {
+      if (EPI.outro.width !== W || EPI.outro.height !== H) { EPI.outro.width = W; EPI.outro.height = H; }
+      paintAct(EPI.octx, last, last.start + last.fin.len); EPI.outroReady = true;
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1 - fade; ctx.drawImage(EPI.outro, 0, 0); ctx.globalAlpha = 1;
+  }
+
+  // A díszek, balról jobbra a manók sorrendjében (a helyükkel a fán): egy manó mászókájának lapos alakja merev testként
+  // felemelkedik, közben függőleges síkba áll (a kamera felé néz), és a síkjában úgy fordul, hogy az egyik külső csúcsa
+  // kerüljön felülre (a legkevesebb fordulással). Azon a csúcson lóg egy THREAD hosszú szálon, a fenyő egyik
+  // szintjének (tier, alulról) alsó szélén: side = ±1 a bal vagy a jobb oldali belső ágvég, 0 a középső ív teteje
+  // (tip: a horog helye a fa magasságához mérve). Megérkezve kicsit kileng. Alul tetraéder és kocka,
+  // fölöttük dodekaéder és oktaéder, legfelül az ikozaéder lóg.
+  // Repülés közben mind ORN_R sugarúra nő (a kisebb, sűrű ikozaéder különben összemosódna), a sűrűbbek rúdja vékonyodik.
+  const THREAD = 70, ORN_R = 185, ORN_TUBE = { dodekaeder: 6.5, ikozaeder: 5 };
+  // bow: az útja (köbös Bézier-görbe) két belső vezérlőpontjának eltolása jobbra és fel (világ-egység), hogy ne a már
+  // lógó díszek előtt repüljön el: a kocka jobbra ível, az oktaéder és a dodekaéder a két alsó dísz között megy át.
+  const ORNS = [
+    { tier: 1, side: -1, bow: [0, 0, 0, 0] }, { tier: 1, side: 1, bow: [600, 100, 350, -250] }, { tier: 2, side: 1, bow: [70, 840, -60, -170] },
+    { tier: 2, side: -1, bow: [-860, 840, -330, 185] }, { tier: 3, side: 0, bow: [0, 0, 0, 0] },
+  ].map(({ tier, side, bow }) => {
+    const L = treeTiers(PINE.T, 1)[tier];
+    return { tip: { dx: side * L.half / 3, y: L.bottom + (side ? 0 : TREE_ARC) }, bow, g: null, ci: -1, live: null, uv: [], cb: null, vt: 0, phi: 0, grow: 1, tube: TUBE_R,
+      shot: null, hop: 0, fly: 0, hung: 0, cam: 0, hopEnd: 0, key: '', sprite: null };
+  });
+  // a kép (u, v) pontjában látszó, a z mélységű függőleges síkon fekvő világbeli pont
+  function unproject(u, v, z) {
+    const X = (u - view.cx) / view.f, Y = -(v - view.cy) / view.f;
+    const dy = Y * CAM.cpt - CAM.spt, zz = Y * CAM.spt + CAM.cpt;
+    const dx = X * CAM.cyw + zz * CAM.syw, dz = -X * CAM.syw + zz * CAM.cyw, l = (z - CAM.pos[2]) / dz;
+    return [CAM.pos[0] + dx * l, CAM.pos[1] + dy * l, z];
+  }
+  // a kép méretétől függ (a séta vége és a kamera): átméretezéskor a planFinale() után hívjuk
+  function planEpilogue() {
+    const row = [...PLAY].sort((p, q) => WALK.get(p).x1 - WALK.get(q).x1), hF = PINE.h0 * EPI.grow;      // a vonalon balról jobbra
+    PINE.T.x = PINE.x1; PINE.T.z = PINE.z1; PINE.T.h = hF;             // a következő festés visszaállítja
+    ORNS.forEach((o, k) => {
+      o.g = row[k]; o.key = '';
+      const ci = o.g.climber, F = FLAT[ci], { cb, low } = ACTS[ci];
+      if (o.ci === ci) return;
+      o.ci = ci; o.cb = cb;
+      o.uv = F.V.map(v => [v[0] - cb[0], v[2] - cb[2]]);
+      const up = i => o.uv[i][1] / Math.hypot(...o.uv[i]);
+      o.vt = low.reduce((b, i) => (up(i) > up(b) ? i : b));
+      o.grow = ORN_R / Math.hypot(...o.uv[o.vt]); o.tube = ORN_TUBE[F.solid] || TUBE_R;
+      o.phi = wrapA(Math.PI / 2 - Math.atan2(o.uv[o.vt][1], o.uv[o.vt][0]));
+      const V = F.V.map(v => [...v]);
+      o.live = { V, edges: F.edges.map(e => ({ ...e, a: V[e.i], b: V[e.j] })), weld: true, planar: true, split: null, zSplit: -Infinity };
+    });
+    // a kamera beállítása díszenként, a kezdő kép irányából és dőlésével: a manók, a havon maradt mászókák, a dísz a
+    // helyén (az addigiakkal) és fölötte az ágvég. A horog a fa képéhez igazodik, ami a kamerától függ: néhány lépésben
+    // közelítünk. Ha az előző beállításon minden elfér, a kamera ott marad.
+    const people = PLAY.flatMap(g => { const p = WALK.get(g); return finColumn([p.x1, 0, p.line]); });
+    let prev = null;
+    ORNS.forEach((o, k) => {
+      const done = ORNS.slice(0, k + 1), ground = [...people];
+      FLAT.forEach((C, i) => { if (!done.some(d => d.ci === i)) ground.push(...C.V); });
+      const pts = () => [...ground, ...done.flatMap(d => { const h = ornHook(d); return [add(h, [0, 90, 0]), ...ornAt(d, h, 1, 0)]; })];
+      if (prev) { applyShot(prev, W, H); if (inFrame(pts())) { o.shot = prev; return; } }
+      else applyShot(SHOTS.start, W, H);
+      for (let it = 0; it < 4; it++) {
+        const P = pts(), T0 = mul(P.reduce((a, p) => add(a, p), [0, 0, 0]), 1 / P.length), f = fitShot(P, T0, CAM0.yaw, CAM0.pitch);
+        o.shot = { T: f.T, yaw: CAM0.yaw, pitch: CAM0.pitch, dist: f.dist, shift: 0 };
+        applyShot(o.shot, W, H);
+      }
+      prev = o.shot;
+    });
+  }
+  // a horog: a fa képén látszó ágvég, onnan vissza a fa előtti függőleges síkra (a mostani kamerával)
+  function ornHook(o) {
+    const S = treeShape(PINE.T), k = S.h / S.hw, c = Math.cos(S.roll), s = Math.sin(S.roll);
+    const lx = o.tip.dx * S.hw, ly = -o.tip.y * S.hw;
+    return unproject(S.bx + c * lx - s * k * ly, S.by + s * lx + c * k * ly, PINE.T.z - 40);
+  }
+  // a dísz csúcsai: e a repülés haladása (0: a havon, 1: a szálon lóg), psi a kilengés szöge a horog körül
+  function ornAt(o, hook, e, psi) {
+    const s = smooth(e), Hc = [hook[0], hook[1] - THREAD - ORN_R, hook[2]], z = mixN(1, o.grow, s);
+    const th = Math.PI / 2 * s, a = o.phi * s, ca = Math.cos(a), sa = Math.sin(a), cq = Math.cos(psi), sq = Math.sin(psi);
+    // fölfelé gyorsan emelkedik, a fa felé a végén halad; hozzá a kitérése (bow)
+    const [ax, ay, bx, by] = o.bow, wa = 3 * s * (1 - s) ** 2, wb = 3 * s * s * (1 - s);
+    const c = [o.cb[0] + (Hc[0] - o.cb[0]) * s * s + ax * wa + bx * wb, Hc[1] - (Hc[1] - o.cb[1]) * (1 - s) ** 2 + ay * wa + by * wb, o.cb[2] + (Hc[2] - o.cb[2]) * s * s];
+    return o.uv.map(([u, w]) => {
+      const u2 = (u * ca - w * sa) * z, w2 = (u * sa + w * ca) * z;
+      const p = [c[0] + u2, c[1] + w2 * Math.sin(th), c[2] + w2 * Math.cos(th)];
+      if (!psi) return p;
+      const dx = p[0] - hook[0], dy = p[1] - hook[1];
+      return [hook[0] + dx * cq - dy * sq, hook[1] + dx * sq + dy * cq, p[2]];
+    });
+  }
+  // a dísz a t időben (a horog a fa képén látszó ágvégnél, onnan vissza a fa előtti síkra), a szállal; amíg se a kamera,
+  // se a dísz nem mozdul, a képe megmarad
+  function drawOrnament(g, o, t) {
+    const L = o.live, hook = ornHook(o), e = clamp((t - o.fly) / EPI.flyT, 0, 1), tau = t - o.hung;
+    const psi = tau > 0 && tau < 6 ? 0.08 * Math.exp(-tau / 0.9) * Math.sin(TAU * tau / 1.15) : 0;
+    const key = [W, H, baseKey, e, psi].join();
+    if (key !== o.key) {
+      L.V = ornAt(o, hook, e, psi); L.tube = mixN(TUBE_R, o.tube, smooth(e));
+      for (const ed of L.edges) { ed.a = L.V[ed.i]; ed.b = L.V[ed.j]; }
+      o.sprite = climberSprite(L, 'back', climberFrame(L)); o.key = key;
+    }
+    const a = smooth(clamp((e - 0.8) / 0.2, 0, 1));
+    if (a > 0) {
+      const h = project(hook), v = project(L.V[o.vt]);
+      g.globalAlpha = a; g.strokeStyle = '#9a7128'; g.lineWidth = Math.max(1, view.f * 2.2 / h[2]); g.lineCap = 'round';
+      g.beginPath(); g.moveTo(h[0], h[1]); g.lineTo(v[0], v[1]); g.stroke(); g.globalAlpha = 1;
+    }
+    drawSprite(g, o.sprite);
+  }
+  // a manó ugrál, amíg a mászókája a fára ér (egész körökig, így a végén talpon áll); a jelenet vége után egyet, ha
+  // rákattintanak (g.poke: mikor)
+  function epiHop(g, P, t) {
+    const o = ORNS.find(o => o.g === g), poked = t >= END_TIME && t - g.poke >= 0 && t - g.poke < HOP_T;
+    const th = poked ? t - g.poke : o && t < o.hopEnd ? t - o.hop : -1;
+    if (th < 0) return;
+    const J = window.Pluss.pose('hop', th, g.S), r = g.S.arm.rest;
+    P.squash *= J.squash; P.flop = (P.flop || 0) + J.flop; P.armL += J.armL - r; P.armR += J.armR - r;
+    P.air = J.air; P.liftL = J.liftL; P.liftR = J.liftR;
+    if (Math.max(P.armL, P.armR) > 1.5) P.armsFront = true;
+  }
+  // a legvégén a manók kicsit topogva megfordulnak (a néző felé), és úgy állnak tovább (mint a séta végén)
+  function epiTurn(g, P, t) {
+    const q = clamp((t - EPI.turn - EPI.turnGap * ORNS.findIndex(o => o.g === g)) / TURN_T, 0, 1);
+    if (q <= 0) return;
+    const wad = window.Pluss.pose('waddle', t + g.ph, g.S), amp = 0.5 * Math.sin(Math.PI * q);
+    P.yaw = Math.PI * (1 + smooth(q));
+    if (q >= 1) return;
+    for (const key of ['rock', 'armL', 'armR', 'sway', 'beard', 'squash']) P[key] = mixN(P[key], wad[key], amp);
+    P.pivot = wad.pivot; P.pivotY = 0; P.liftL = wad.liftL * amp; P.liftR = wad.liftR * amp;
+  }
+  // a kamera: a kezdő kép, majd díszenként, a repülése előtt fél másodperccel indulva a következő beállításig húzódik;
+  // a manók megfordulásakor visszatér a kezdő képre
+  function epiShot(t) {
+    const start = shotAt(t);
+    let A = start;
+    for (const o of ORNS) {
+      if (!o.shot || t < o.cam) break;
+      const B = o.shot, k = smoother(clamp((t - o.cam) / EPI.camT, 0, 1)), m = (x, y) => x + (y - x) * k;
+      A = { T: lerp3(A.T, B.T, k), yaw: m(A.yaw, B.yaw), pitch: m(A.pitch, B.pitch), dist: m(A.dist, B.dist), shift: m(A.shift, B.shift) };
+    }
+    return t > EPI.turn ? backShot(A, start, smoother(clamp((t - EPI.turn) / EPI.backT, 0, 1))) : A;
+  }
+  // A-ból B-be (azonos irányú és dőlésű beállítások): a manók sorának közepe (P) a képen egyenesen halad a helyére, és
+  // egyenletesen nő. A beállítások egyszerű keverésekor a manók menet közben a lejátszósáv mögé csúsznának.
+  function backShot(A, B, k) {
+    const row = [...WALK.values()], xs = row.map(p => p.x1), P = [(Math.min(...xs) + Math.max(...xs)) / 2, 0, row[0].line];
+    const at = S => { applyShot(S, W, H); return project(P); }, a = at(A), b = at(B), { yaw, pitch } = B, sp = Math.sin(pitch);
+    const dist = Math.exp(mixN(Math.log(a[2]), Math.log(b[2]), k)), S = { T: P, yaw, pitch, dist, shift: mixN(A.shift, B.shift, k) };
+    applyShot(S, W, H);                              // P most a vetítés középpontjában; onnan a helyére toljuk
+    const x = (mixN(a[0], b[0], k) - view.cx) * dist / view.f, y = (view.cy - mixN(a[1], b[1], k)) * dist / view.f;
+    S.T = sub(P, add(mul([Math.cos(yaw), 0, -Math.sin(yaw)], x), mul([sp * Math.sin(yaw), Math.cos(pitch), sp * Math.cos(yaw)], y)));
+    return S;
+  }
+
+  /* ---------- képkockák ---------- */
+  const canvas = document.getElementById('scene'), ctx = canvas.getContext('2d');
+  const base = document.createElement('canvas'), bctx = base.getContext('2d');
+  let W = 0, H = 0, dpr = 1;
+  const flake = (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 32;
+    const g = c.getContext('2d'), r = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+    r.addColorStop(0, 'rgba(255,255,255,1)'); r.addColorStop(0.45, 'rgba(255,255,255,0.85)'); r.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = r; g.fillRect(0, 0, 32, 32);
+    return c;
+  })();
+  const FLAKES = (() => { const rnd = rng(3); return [...Array(170)].map(() => ({ x: rnd(), y: rnd(), d: rnd(), ph: rnd() * TAU })); })();
+
+  /* Felbontás: alapból a kijelző képpontsűrűsége (legfeljebb 2). Ha a gép tartósan nem bírja a tempót
+   * (45 kép/s alatt), a vászon felbontása lépcsőnként csökken, a böngésző pedig a teljes méretre
+   * nagyítja; a puha rajzokon ez alig látszik, a szaggatásnál sokkal kevésbé zavaró. */
+  let quality = 1;
+  const SCALE_MIN = 0.7, QUALITY_STEP = 0.85, SLOW_FRAME = 1 / 45;
+  const pixelScale = () => Math.max(SCALE_MIN, Math.min(2, window.devicePixelRatio || 1) * quality);
+  const speed = { n: 0, sum: 0, settle: 1.5 };
+  function watchSpeed(dt) {
+    if (document.hidden || dt > 0.25) { speed.n = speed.sum = 0; return; }     // háttérben vagy akadás után nem mérünk
+    if (speed.settle > 0) { speed.settle -= dt; return; }                      // indulás és átméretezés után kivárunk
+    speed.n++; speed.sum += dt;
+    if (speed.sum < 2) return;
+    const avg = speed.sum / speed.n;
+    speed.n = speed.sum = 0;
+    if (avg > SLOW_FRAME && pixelScale() > SCALE_MIN + 1e-3) { quality *= QUALITY_STEP; speed.settle = 1; resize(); }
+  }
+
+  // a háttér és a mászókák képe csak akkor készül újra, ha a kamera elmozdult (vagy átméretezés után),
+  // a mászókáké akkor is, ha egy leugró manó miatt változik a kettéosztásuk
+  let baseKey = '', spriteKey = '';
+  function resize() {
+    dpr = pixelScale();
+    W = Math.max(1, Math.round(canvas.clientWidth * dpr));
+    H = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    for (const c of [canvas, base]) { c.width = W; c.height = H; }
+    frameView(W, H);
+    planWalk();                                      // a séta terve a kép szélességétől függ
+    planFinale();                                    // a zárójelenet kamerája is
+    planEpilogue();                                  // és az utójátéké
+    baseKey = ''; fullRender = true;
+    paint(time);
+  }
+  // A jelenet, a végén a zárójelenet felvonásaival. Minden felvonás 2 s alatt tűnik át az előzőre (az elsőnél
+  // a jelenetre, a többinél az előző felvonás utolsó, álló képére); az áttűnés alatt a saját első, álló képe
+  // (egyszer elkészítve) kerül rá. Az utolsó felvonás után az utójáték: a kezdő táj tűnik vissza.
+  function paint(t) {
+    if (!W) return;                                  // az első átméretezés előtt még nincs mit rajzolni
+    if (t >= EPI.at - FADE_T) { paintEpilogue(t); return; }
+    if (t < ACTS[0].start) paintScene(t);
+    let k = ACTS.length - 1;
+    while (k > 0 && t < ACTS[k].start - FADE_T) k--;
+    const act = ACTS[k];
+    if (t >= act.start) { paintAct(ctx, act, t); return; }
+    if (k) paintAct(ctx, ACTS[k - 1], t);
+    const fade = smooth(clamp((t - (act.start - FADE_T)) / FADE_T, 0, 1));
+    if (fade <= 0) return;
+    if (!act.stillReady) {
+      if (act.still.width !== W || act.still.height !== H) { act.still.width = W; act.still.height = H; }
+      paintAct(act.sctx, act, act.start); act.stillReady = true;
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = fade; ctx.drawImage(act.still, 0, 0); ctx.globalAlpha = 1;
+  }
+  function paintScene(t) {
+    const epi = epiState(t), shot = epiShot(t);
+    const key = [...shot.T, shot.yaw, shot.pitch, shot.dist, shot.shift, +epi, PINE.T.x, PINE.T.z, PINE.T.h].map(v => v.toFixed(4)).join() + FLAT.map(C => (C.lifted ? 1 : 0)).join('');
+    applyShot(shot, W, H);
+    const states = PLAY.map(g => ({ g, st: gnomePose(g, t + g.ph, t) }));
+    if (epi) for (const { g, st } of states) { epiHop(g, st.P, t); epiTurn(g, st.P, t); }
+    for (const C of SCENE) C.splitShift = 0;
+    if (!epi) for (const { g, st } of states) if (st.shift) CLIMBERS[g.climber].splitShift = st.shift;
+    const sKey = SCENE.map(C => C.splitShift.toFixed(1)).join();
+    if (key !== baseKey) { render(bctx, W, H); baseKey = key; spriteKey = sKey; }
+    else if (sKey !== spriteKey) { renderSprites(); spriteKey = sKey; }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(base, 0, 0);
+    for (const { g, st } of states) gnomeShadow(ctx, g, st);
+    if (epi) {
+      // a már lógó díszek, aztán a lapos mászókák a havon (a repülő a saját sorában), végül a manók hátulról előre
+      for (const o of ORNS) if (o.live && t >= o.hung) drawOrnament(ctx, o, t);
+      for (const i of ORDER) {
+        const o = SCENE[i].lifted;
+        if (!o) drawSprite(ctx, SCENE[i].back); else if (t < o.hung) drawOrnament(ctx, o, t);
+      }
+      for (const { g, st } of [...states].sort((p, q) => camZ(q.st.W) - camZ(p.st.W))) drawGnome(ctx, g, st);
+    } else for (const i of ORDER) {
+      const C = CLIMBERS[i];
+      drawSprite(ctx, C.back);
+      for (const { g, st } of states) if (g.climber === i) drawGnome(ctx, g, st);
+      drawSprite(ctx, C.front);
+    }
+    const u = view.u;
+    for (const F of FLAKES) {
+      const sp = 0.025 + 0.05 * F.d;
+      const y = ((F.y + t * sp) % 1.05) - 0.025;
+      const x = ((F.x + Math.sin(t * (0.4 + F.d * 0.5) + F.ph) * 0.012 + t * 0.004 * (0.5 + F.d)) % 1 + 1) % 1;
+      const s = (2.2 + 5.5 * F.d * F.d) * u;
+      ctx.globalAlpha = 0.55 + 0.4 * F.d;
+      ctx.drawImage(flake, x * W - s, y * H - s, 2 * s, 2 * s);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let playing = !reduce, time = 0, last = performance.now(), needPaint = false;
+  let coda = null;                                   // a jelenet vége után meddig megy még, ha közben rákattintottak egy manóra
+  const stopAt = () => coda ?? END_TIME + CODA_T;
+  const rewind = () => { coda = null; for (const g of PLAY) g.poke = undefined; };
+  function loop(now) {
+    requestAnimationFrame(loop);                     // előre ütemezve: egy hibás képkocka se állítsa le
+    const raw = (now - last) / 1000, dt = Math.min(0.05, raw);
+    last = now;
+    if (playing && W) {                              // az első átméretezés (és a séta terve) előtt még nem indul
+      time = Math.min(stopAt(), time + dt);
+      paint(time);
+      watchSpeed(raw);
+      if (time >= stopAt()) playing = false;                                  // vége: a jelenet megáll
+      syncBtn(); syncSeek();
+    } else if (needPaint) { needPaint = false; paint(time); }               // húzás: képkockánként legfeljebb egyszer
+  }
+
+  // idővonal: a csúszka azt mutatja, hol tart a jelenet (%); húzás közben a kép követi, elengedve onnan folytatódik.
+  // A jelenet vége (100 %) után a manók még CODA_T ideig állnak, ezalatt a csúszka a végén áll.
+  const seek = document.getElementById('seek'), clock = document.getElementById('clock');
+  // a csúszka felolvasott szövege és a gomb neve magyar nyelvi beállítással magyar, egyébként angol
+  const hu = /^hu\b/i.test((navigator.languages && navigator.languages[0]) || navigator.language || '');
+  for (const el of [seek, document.getElementById('play')]) el.lang = hu ? 'hu' : 'en';
+  if (!hu) seek.setAttribute('aria-label', 'Animation progress');
+  // egy tizedessel (a végén csak 100); a tizedesjel a böngésző nyelvi beállítása szerinti (vessző vagy pont)
+  const percent = (() => {
+    const opt = { minimumFractionDigits: 1, maximumFractionDigits: 1, numberingSystem: 'latn' };
+    try { return new Intl.NumberFormat(navigator.languages, opt); } catch (e) { return new Intl.NumberFormat(hu ? 'hu' : 'en', opt); }   // hibás nyelvkód
+  })();
+  let shown = '', scrub = null;                      // scrub: húzás közben, hogy előtte ment-e a lejátszás
+  function syncSeek() {
+    const p = Math.min(100, 100 * time / END_TIME), text = ended() ? '100' : percent.format(Math.min(99.9, p));
+    seek.value = p;
+    if (text === shown) return;
+    shown = text;
+    clock.textContent = `${text}\u00a0%`;
+    seek.setAttribute('aria-valuetext', `${text} ${hu ? 'százalék' : 'percent'}`);
+  }
+  seek.addEventListener('input', () => {
+    if (scrub === null) { scrub = playing; playing = false; }
+    time = clamp(seek.value / 100, 0, 1) * END_TIME;
+    rewind();
+    needPaint = true;
+    syncBtn(); syncSeek();
+  });
+  seek.addEventListener('change', () => {
+    if (scrub) playing = true;
+    scrub = null;
+    syncBtn();
+  });
+  const btn = document.getElementById('play');
+  const ICON_PLAY = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9.5-5.5z"/></svg>';
+  const ICON_PAUSE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z"/></svg>';
+  const ICON_AGAIN = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8.5A5 5 0 1 1 8 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M7.5 .8 11 3.5 7.5 6.2z"/></svg>';
+  // a gombon csak jel van; a neve a felolvasónak és súgóként
+  const BTN = [[ICON_PLAY, 'Indítás', 'Play'], [ICON_PAUSE, 'Megállítás', 'Pause'], [ICON_AGAIN, 'Újra', 'Replay']];
+  const ended = () => time >= END_TIME;
+  let btnState = -1;
+  // a jelenet végétől (100 %) „Újra”, akkor is, ha a manók még állnak, lélegeznek
+  function syncBtn() {
+    const st = ended() ? 2 : +playing;
+    if (st === btnState) return;
+    btnState = st;
+    const [icon, nameHu, nameEn] = BTN[st], name = hu ? nameHu : nameEn;
+    btn.innerHTML = icon; btn.title = name; btn.setAttribute('aria-label', name);
+  }
+  // a végén a gomb elölről indítja a jelenetet
+  btn.addEventListener('click', () => {
+    if (ended()) { time = 0; rewind(); pickFinale(); playing = true; } else playing = !playing;
+    syncBtn();
+  });
+  syncBtn(); syncSeek();
+
+  // A jelenet vége (100 %) után az a manó, akire rákattintanak vagy rátapintanak, felugrik. Az utolsó ilyen után a
+  // jelenet még CODA_T ideig megy (csökkentett mozgásnál csak az ugrás idejéig), akkor is, ha már megállt.
+  // A manó téglalapja a képen, érintéshez legalább 44 képpont széles; ha több is ott van, a legközelebbi.
+  function gnomeAt(e) {
+    if (!ended() || !W) return null;
+    const r = canvas.getBoundingClientRect(), k = W / r.width, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k, m = 22 * dpr;
+    let best = null;
+    for (const g of PLAY) {
+      const p = WALK.get(g), q = project([p.x1, 0, p.line]), s = view.f * GS / q[2], dx = Math.abs(x - q[0]);
+      const top = q[1] - (g.S.body.h + g.S.hat.len) * s;
+      if (dx < Math.max(46 * s, m) && y > Math.min(top, q[1] - 2 * m) && y < q[1] + Math.max(8 * s, m / 2) && (!best || dx < best.dx)) best = { g, dx };
+    }
+    return best && best.g;
+  }
+  canvas.addEventListener('click', e => {
+    const g = gnomeAt(e);
+    if (!g || time - g.poke < HOP_T) return;         // aki épp ugrik, az előbb földet ér
+    coda = Math.max(coda ?? (playing ? END_TIME + CODA_T : 0), time + (reduce ? HOP_T : CODA_T));
+    g.poke = time; playing = true;
+  });
+  canvas.addEventListener('pointermove', e => { canvas.style.cursor = e.pointerType === 'mouse' && gnomeAt(e) ? 'pointer' : ''; });
+
+  let pending = false;
+  new ResizeObserver(() => {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => { pending = false; resize(); });
+  }).observe(canvas);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
