@@ -33,6 +33,11 @@
   .ctl input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
   .ctl output { flex: none; min-width: 4.2em; text-align: right; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
   @media (max-width: 480px) { .ctl output { font-size: 12px; } }
+  /* elfordított telefon: alacsony kép, kisebb sáv */
+  @media (max-height: 500px) {
+    .ctl { bottom: 8px; padding: 3px 12px 3px 4px; }
+    .ctl button { width: 42px; height: 34px; }
+  }
   button {
     font: inherit; font-weight: 550; color: var(--ink);
     background: var(--pill); border: 1px solid var(--line); border-radius: 9px;
@@ -1016,7 +1021,7 @@
     CAM.cyw = Math.cos(yaw); CAM.syw = Math.sin(yaw); CAM.cpt = Math.cos(pitch); CAM.spt = Math.sin(pitch);
   }
   setCam(CAM0.pos, CAM0.yaw, CAM0.pitch);
-  const view = { f: 1, cx: 0, cy: 0, horizon: 0, u: 1, cx0: 0, cy0: 0, yh0: 0 };
+  const view = { f: 1, cx: 0, cy: 0, horizon: 0, u: 1, cx0: 0, cy0: 0, yh0: 0, bar: 0 };   // bar: a lejátszósáv sávja a kép alján (képpont)
   // világbeli irány a kamera terébe: X jobbra, Y fel, Z befelé
   function camDir(dx, dy, dz) {
     const x = dx * CAM.cyw - dz * CAM.syw, z = dx * CAM.syw + dz * CAM.cyw;
@@ -1040,7 +1045,9 @@
     const f = Math.min(W * 0.86 / (x1 - x0), H * 0.56 / (y1 - y0));
     view.f = f;
     view.cx = view.cx0 = W / 2 - f * (x0 + x1) / 2;
-    view.cy = view.cy0 = H * 0.88 - f * y1;
+    // a mászókák alja a kép 88 %-ánál; alacsony képen feljebb, hogy a manók sora (a séta végén) is a lejátszósáv fölött legyen
+    const feet = camSpace([0, -8, LINE_Z]);
+    view.cy = view.cy0 = Math.min(H * 0.88 - f * y1, H - view.bar + f * feet[1] / feet[2]);
     view.horizon = view.yh0 = view.cy0 - f * Math.tan(CAM0.pitch);
     view.u = Math.min(W / 1600, H / 900);         // a díszletek mérete álló képernyőn se nőjön túl
   }
@@ -1766,6 +1773,7 @@
   const SLIDE_AT = 7.2;                                        // Mézes körén belül a lecsúszás kezdete (s)
   const END_SLIDE = Math.ceil((TRACK_LEN - SLIDE_AT + MEZES.ph) / 9) * 9 + SLIDE_AT - MEZES.ph;   // jelenet-idő
   MEZES.stopAt = END_SLIDE + MEZES.ph + 1.75;                  // a köre itt megáll: leérkezett, áll
+  const LAND_GAP = 60;                                          // ennyivel a mászóka előtt érnek földet
   const JUMP_T = 0.75, JUMP_HOP = 45;                           // a leugrás ideje (s) és a kezdő felugrás
   const CLIMB_T = 0.7;                                          // a lógó és a csimpaszkodó előbb felmászik a tetejére
   const JUMP_DELAY = { 'Hópehely': 0, 'Zúzmara': 0.05, 'Fenyőke': 0.15, 'Csipkebogyó': 0.22 };
@@ -1787,7 +1795,7 @@
   // A lógó és a csimpaszkodó előbb a megfogott él tetejére áll (S), és onnan ugrik: így nem megy át a rudakon.
   function takeoff(g) {
     const a = actPose(g, g.jumpAt + g.ph), C = CLIMBERS[g.climber];
-    const O = add(a.W, [-a.L[0] * GS, a.L[1] * GS, 0]), zLand = Math.min(...C.V.map(v => v[2])) - 60;
+    const O = add(a.W, [-a.L[0] * GS, a.L[1] * GS, 0]), zLand = Math.min(...C.V.map(v => v[2])) - LAND_GAP;
     const J = { P: a.P, O, from: O, G: [O[0], 0, zLand], t: g.jumpAt, shift0: 0 };
     if (climbsUp(g)) {
       const e = g.edge, dx = e.b[0] - e.a[0], u = Math.abs(dx) > 1 ? clamp((O[0] - e.a[0]) / dx, 0.25, 0.75) : 0.5;
@@ -1865,11 +1873,12 @@
     const J = g.jump || (g.jump = takeoff(g));
     return (g.ground = { P: jumpPose(g, t, WALK_AT).P, O: J.G, J });
   }
+  const LINE_Z = Math.min(...CLIMBERS[PLAY.find(g => g.name === 'Zúzmara').climber].V.map(v => v[2])) - LAND_GAP - WALK_DIST;   // a vonal mélysége
   const WALK_IN_EXTRA = { 'Mézes': 27.5, 'Csipkebogyó': 45 };     // a vonalon ennyivel (világ-egység) beljebb áll
   const WALK = new Map();                                       // manónként: honnan, befelé hová, a vonal, a szakaszok
   function planWalk() {
     // a kezdő kamerával (a frameView után hívjuk): a vonal mélysége és a kép széleinek helye ott
-    const line = groundState(PLAY.find(g => g.name === 'Zúzmara')).O[2] - WALK_DIST;
+    const line = LINE_Z;
     const Wc = canvas.width, margin = 16 * dpr, HALF = 85;      // ráhagyás (képpont), a manó fél szélessége a sapkával (világ)
     let last = 0;
     for (const g of PLAY) {
@@ -2556,7 +2565,7 @@
   const finShot = (T, dist, yaw, pitch = FINAL.pitch) => ({ T, yaw, pitch, dist, shift: 0 });
   // az a beállítás, amelyen a pontok a kép közepén, a széleitől és a lejátszósávtól távol férnek el;
   // fix: a nézett pont (T) marad, csak a távolság igazodik
-  const frameBox = () => ({ mx: 16 * dpr + W * 0.03, top: Math.max(H * 0.1, 64 * dpr), bot: 84 * dpr });
+  const frameBox = () => ({ mx: 16 * dpr + W * 0.03, top: Math.max(H * 0.1, 24 * dpr), bot: view.bar + 10 * dpr });
   // a pontok a mostani kamerával mind a kereten belül vannak-e (fél képpontnyi ráhagyással)
   function inFrame(pts) {
     const { mx, top, bot } = frameBox();
@@ -2906,7 +2915,7 @@
   }
 
   /* ---------- képkockák ---------- */
-  const canvas = document.getElementById('scene'), ctx = canvas.getContext('2d');
+  const canvas = document.getElementById('scene'), ctx = canvas.getContext('2d'), bar = document.querySelector('.ctl');
   const base = document.createElement('canvas'), bctx = base.getContext('2d');
   let W = 0, H = 0, dpr = 1;
   const flake = (() => {
@@ -2943,6 +2952,7 @@
     W = Math.max(1, Math.round(canvas.clientWidth * dpr));
     H = Math.max(1, Math.round(canvas.clientHeight * dpr));
     for (const c of [canvas, base]) { c.width = W; c.height = H; }
+    view.bar = Math.max(0, canvas.getBoundingClientRect().bottom - bar.getBoundingClientRect().top + 8) * dpr;
     frameView(W, H);
     planWalk();                                      // a séta terve a kép szélességétől függ
     planFinale();                                    // a zárójelenet kamerája is
