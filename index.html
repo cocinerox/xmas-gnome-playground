@@ -1317,16 +1317,17 @@
     return T;
   })();
   const HAZE = '#dfe7f0';
-  // a fa képe: tövének helye, a törzs vetületének hossza (h) és dőlése (roll), valamint a rövidülés
-  // nélküli mérete (hw, ez adja a szélességét)
+  // a fa képe: tövének helye és mélysége (Z), a csúcs mélysége (Zt), a törzs vetületének hossza (h) és dőlése (roll),
+  // valamint a rövidülés nélküli mérete (hw, ez adja a szélességét)
   function treeShape(T) {
     const b = project([T.x, 0, T.z]), top = project([T.x, T.h, T.z]);
     const dx = top[0] - b[0], dy = b[1] - top[1];
-    return { bx: b[0], by: b[1], tx: top[0], ty: top[1], h: Math.hypot(dx, dy), hw: view.f * T.h / b[2], roll: Math.atan2(dx, dy), Z: b[2] };
+    return { bx: b[0], by: b[1], tx: top[0], ty: top[1], h: Math.hypot(dx, dy), hw: view.f * T.h / b[2], roll: Math.atan2(dx, dy), Z: b[2], Zt: top[2] };
   }
   function drawTree(ctx, T, S) {
     const { Z, hw } = S;
-    if (Z < 50 || S.h < 2) return;
+    // felülről nézve egy képen kívüli fa csúcsa a kamera mögé kerülhet: a vetülete átfordulna, és a fa a képen át nyúlna
+    if (Z < 50 || S.Zt < 50 || S.h < 2) return;
     const W = ctx.canvas.width, H = ctx.canvas.height, m = hw * 0.4;
     if (Math.max(S.bx, S.tx) < -m || Math.min(S.bx, S.tx) > W + m || Math.max(S.by, S.ty) < -m || Math.min(S.by, S.ty) > H + m) return;
     // a fát a saját tengelye mentén rajzoljuk: felülről nézve a függőlegesek a kép alja felé összetartanak
@@ -2264,6 +2265,7 @@
       if (Z < 50 || hw < 2) continue;
       if (T.direct) { softTreeShadow(sx, T); continue; }
       const tip = project(groundShadow([T.x, T.h * 0.95, T.z])), half = hw * 0.26;
+      if (tip[2] < 50) continue;
       sx.beginPath(); sx.moveTo(bx - half, by); sx.lineTo(tip[0], tip[1]); sx.lineTo(bx + half, by); sx.closePath(); sx.fill();
     }
     for (const C of SCENE) if (!C.lifted) climberShadow(C);
