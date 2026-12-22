@@ -53,6 +53,7 @@
 <canvas id="scene" role="img" aria-label="Havas táj fenyőkkel és hegyekkel, előtte öt aranyszínű, élvázas mászóka, rajtuk egy-egy plüssmanó: a tetraéderen mászik, a kocka tetején üldögél, az oktaéderen lóg, a dodekaéder tetején ugrál, az ikozaéderen fél kézzel csimpaszkodik és integet. A végén leugranak, a mászókák elé sétálnak, és a kép a havon álló tetraéderre tűnik át; három manó odamegy, megfogja az alsó csúcsait, és síkba húzza szét, a kamera pedig felülről mutatja a kiterített gráfot. Utána ugyanígy sorban a kockát és az oktaédert, majd cukorbottal a dodekaédert és az ikozaédert. Végül visszatűnik a havas táj: a manók háttal állnak, a mászókák laposra nyomva fekszenek a helyükön, a háttérből pedig egy fenyő úszik mögéjük a kép közepére, és közben óriásira nő. A manók balról jobbra sorban ugrálni kezdenek, a mászókájuk pedig felrepül a fára, és dísz lesz belőle."></canvas>
 <div class="ctl">
   <button id="play" type="button"></button>
+  <button id="sound" type="button" aria-pressed="false"></button>
   <input id="seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Hol tart az animáció">
   <output id="clock" for="seek"></output>
 </div>
@@ -906,6 +907,506 @@
 
   global.Pluss = { ELVES, BASE, merge, draw, pose, texture, setTheme };
 })(window);
+</script>
+<script>
+/* Zene: a manós jelenet teljes zenéje hangjegylistákból, Web Audióval. Ugyanez a blokk van az index.html-ben és a
+   zene-terv.html-ben. A score(T) a jelenet idejében (s) adja a hangokat, a player() lejátssza őket. */
+const Zene = (() => {
+  'use strict';
+
+  /* ---- Dalok ----
+     Mind C-dúrban van leírva. Egy hang: név + oktáv : hossz negyedekben; a hossz elhagyható, akkor az előzőé marad
+     (B = a magyar H, „-” = szünet, „|” = ütemvonal). bar: egy ütem hossza, up: a felütésé, tr: a dallam emelése
+     félhangban, low: a basszusé és az akkordoké. A három hangnem (C, F, B) mindig kvinttel lejjebb lép: az előző dal
+     záróakkordja így a következőnek a domináns akkordja, átvezeti. */
+  const SONGS = {
+    jingle: {
+      bar: 4, up: 0, tr: 12, low: 0,
+      notes: `E5:1 E5 E5:2 | E5:1 E5 E5:2 | E5:1 G5 C5:1.5 D5:.5 | E5:4 |
+              F5:1 F5 F5:1.5 F5:.5 | F5:1 E5 E5 E5:.5 E5 | E5:1 D5 D5 E5 | D5:2 G5 |
+              E5:1 E5 E5:2 | E5:1 E5 E5:2 | E5:1 G5 C5:1.5 D5:.5 | E5:4 |
+              F5:1 F5 F5:1.5 F5:.5 | F5:1 E5 E5 E5:.5 E5 | G5:1 G5 F5 D5 | C5:4`,
+      chords: 'C:4 C C C F C D7 G C C C C F C G7 C',
+      pattern: [[0, '0'], [1, '23'], [2, '1'], [3, '23']],
+    },
+    deck: {
+      bar: 4, up: 0, tr: 5, low: 5,
+      notes: `G5:1.5 F5:.5 E5:1 D5 | C5 D5 E5 C5 | D5:.5 E5 F5 D5 E5:1.5 D5:.5 | C5:1 B4 C5:2 |
+              G5:1.5 F5:.5 E5:1 D5 | C5 D5 E5 C5 | D5:.5 E5 F5 D5 E5:1.5 D5:.5 | C5:1 B4 C5:2 |
+              D5:1.5 E5:.5 F5:1 D5 | E5:1.5 F5:.5 G5:1 D5 | E5:.5 F#5 G5:1 A5:.5 B5 C6:1 | B5 A5 G5:2 |
+              G5:1.5 F5:.5 E5:1 D5 | C5 D5 E5 C5 | A5:.5 A5 A5 A5 G5:1.5 F5:.5 | E5:1 D5 C5:2`,
+      chords: `C:4 C G7:2 C C:1 G7 C:2 C:4 C G7:2 C C:1 G7 C:2
+               G7:4 C:3 G:1 C G D7:2 G:1 D7 G:2 C:4 C F:2 C C:1 G7 C:2`,
+      pattern: [[0, '0'], [1, '23'], [2, '1'], [3, '23']],
+    },
+    fenyo: {
+      bar: 3, up: .5, tr: 10, low: -2,
+      notes: `G4:.5 | C5:.75 C5:.25 C5:1 D5 | E5:.75 E5:.25 E5:1.5 E5:.5 | D5 E5 F5:1 B4 | D5 C5 -:.5 G5 |
+              G5 E5 A5:1.5 G5:.5 | G5 F5 F5:1.5 F5:.5 | F5 D5 G5:1.5 F5:.5 | F5 E5 E5:1 -:.5 G4 |
+              C5:.75 C5:.25 C5:1 D5 | E5:.75 E5:.25 E5:1.5 E5:.5 | D5 E5 F5:1 B4 | D5 C5:1.5`,
+      chords: 'C:3 C Dm:2 G7:1 G7 C:2 C:1 F:2 Dm:3 G7 C C C Dm:2 G7:1 G7 C:2',
+      pattern: [[0, '0'], [1, '1'], [2, '1']],
+    },
+  };
+
+  // Akkordok C-dúrban: basszus, majd három felső hang
+  const CHORDS = {
+    C: ['C3', 'G3', 'C4', 'E4'], F: ['F3', 'A3', 'C4', 'F4'], G: ['G2', 'G3', 'B3', 'D4'], G7: ['G2', 'F3', 'B3', 'D4'],
+    Dm: ['D3', 'A3', 'D4', 'F4'], D7: ['D3', 'F#3', 'C4', 'D4'], C7: ['C3', 'G3', 'Bb3', 'E4'],
+  };
+
+  /* ---- Felépítés ----
+     T a jelenet időpontjai (s): fades: a hat áttűnés kezdete (az öt mászókára, aztán vissza a tájra), hung: a díszek a
+     helyükre érnek, end: a jelenet vége. A Jingle Bells az első áttűnésig szól, a Deck the Halls onnan a táj
+     visszatértéig, mászókánként egy teljes versszakkal, az Ó, fenyő utána a végéig; a tempó ezekhez igazodik.
+     Egy variáció (részei: blocks) a dal egy-egy szakaszát játssza: from–to negyedekben, layers: a szólamai.
+     Szólamok: dallam, mely (a dallam lent), diszitett (nyolcadokra bontva), oktav (fent, halkan kettőzve),
+     masodik és harmadik (a dallam alatt, vele együtt lépnek), ellen (lassú, önálló ellenszólam), futo (futó nyolcadok
+     a dallam alatt), fent (ugyanez fölötte), kitolt (a hosszú hangok alatt felfutó csengés), basszus, akkord, szonyeg,
+     csorgo. swap: innentől más akkord szól (átvezetés); pickup: a szakasz felütését is játssza; intro: külön leírt
+     bevezető, átvezető vagy zárás (INTROS), len negyed hosszan. */
+  function plan(T) {
+    const F = T.fades, V = [];
+    const add = (song, t, beat, ...blocks) => V.push({ song, t, beat, blocks });
+    const part = (from, to, layers, more) => ({ from, to, layers: layers.split(' '), ...more });
+
+    const J = F[0] / 108;                                    // 27 ütem: bevezető, a refrén, a második fele még egyszer, átvezető
+    add('jingle', 0, J, { intro: 'jingle', len: 8 }, part(0, 32, 'dallam basszus szonyeg'));
+    add('jingle', 40 * J, J, part(32, 64, 'dallam masodik basszus akkord szonyeg'));
+    add('jingle', 72 * J, J, part(32, 48, 'diszitett ellen basszus csorgo'));
+    add('jingle', 88 * J, J, part(48, 64, 'dallam masodik kitolt futo basszus szonyeg csorgo'), { intro: 'atvezet', len: 4 });
+
+    // Egy versszak egy mászóka: halkan indul, amíg a manók odaérnek (4 ütem), a széthúzásra telik meg
+    [
+      [part(0, 16, 'dallam szonyeg'), part(16, 48, 'dallam basszus akkord'), part(48, 64, 'dallam basszus akkord szonyeg')],
+      [part(0, 16, 'dallam ellen szonyeg'), part(16, 48, 'dallam masodik basszus akkord'), part(48, 64, 'dallam masodik ellen basszus szonyeg')],
+      [part(0, 32, 'diszitett basszus szonyeg'), part(32, 64, 'mely fent szonyeg')],
+      [part(0, 16, 'dallam futo szonyeg'), part(16, 48, 'dallam masodik harmadik ellen basszus csorgo'),
+        part(48, 64, 'dallam masodik harmadik futo basszus szonyeg csorgo')],
+      [part(0, 16, 'dallam masodik futo szonyeg'), part(16, 48, 'dallam masodik harmadik futo basszus akkord csorgo'),
+        part(48, 64, 'dallam oktav masodik harmadik ellen futo basszus akkord szonyeg csorgo', { swap: [63, 'C7'] })],
+    ].forEach((blocks, k) => add('deck', F[k], (F[k + 1] - F[k]) / 64, ...blocks));
+
+    // Két ütem két dísz érkezése között: így mind ütem elején ér a helyére, az első a dal 7. ütemén
+    const B = (T.hung[1] - T.hung[0]) / 6, t0 = T.hung[0] - 18 * B;
+    add('fenyo', F[5], B, { intro: 'fenyo', len: (t0 - F[5]) / B }, part(0, 12, 'dallam szonyeg', { pickup: true }));
+    add('fenyo', t0 + 12 * B, B, part(12, 24, 'dallam masodik basszus szonyeg'));
+    add('fenyo', t0 + 24 * B, B, part(0, 12, 'dallam futo ellen basszus szonyeg'));
+    add('fenyo', t0 + 36 * B, B, part(0, 12, 'dallam oktav masodik harmadik futo basszus szonyeg', { pickup: true }), { intro: 'vege', len: 1 });
+
+    V.forEach((v, i) => { v.end = i + 1 < V.length ? V[i + 1].t : T.end; });
+    return V;
+  }
+
+  /* ---- Szólamok ----
+     group: melyik kapcsolóhoz tartozik; inst: hangszer; vel: erősség */
+  const LAYERS = {
+    dallam: { group: 'dallam', inst: 'harang', vel: 1 },
+    mely: { group: 'dallam', inst: 'mely', vel: 1.15 },
+    diszitett: { group: 'dallam', inst: 'harang', vel: .95 },
+    oktav: { group: 'disz', inst: 'harang', vel: .16 },
+    masodik: { group: 'kisero', inst: 'harang', vel: .5 },
+    harmadik: { group: 'kisero', inst: 'harang', vel: .36 },
+    ellen: { group: 'kisero', inst: 'mely', vel: .6 },
+    futo: { group: 'disz', inst: 'harang', vel: .24 },
+    fent: { group: 'disz', inst: 'harang', vel: .4 },
+    kitolt: { group: 'disz', inst: 'harang', vel: .34 },
+    basszus: { group: 'alap', inst: 'mely', vel: .62 },
+    akkord: { group: 'alap', inst: 'mely', vel: .3 },
+    szonyeg: { group: 'alap', inst: 'szonyeg', vel: .13 },
+    csorgo: { group: 'csengo', inst: 'csorgo', vel: .3 },
+    csengo: { group: 'csengo', inst: 'harang', vel: .5 },
+  };
+
+  /* ---- Hangtan ---- */
+  const STEP = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  const midiOf = n => {
+    const m = /^([A-G])(#|b)?(\d)$/.exec(n);
+    return 12 * (+m[3] + 1) + STEP[m[1]] + (m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0);
+  };
+  const freq = midi => 440 * Math.pow(2, (midi - 69) / 12);
+  const PCS = {};
+  for (const k in CHORDS) PCS[k] = new Set(CHORDS[k].map(n => midiOf(n) % 12));
+  const inChord = (n, c) => PCS[c].has(n % 12);
+  const tones = (c, lo, hi) => { const r = []; for (let n = lo; n <= hi; n++) if (inChord(n, c)) r.push(n); return r; };
+  // a hangsor (C-dúr; D7 alatt fisszel, C7 alatt b-vel) k-adik szomszédja
+  const scaleOf = c => c === 'D7' ? [0, 2, 4, 6, 7, 9, 11] : c === 'C7' ? [0, 2, 4, 5, 7, 9, 10] : [0, 2, 4, 5, 7, 9, 11];
+  function stepBy(n, k, c) {
+    const s = scaleOf(c), dir = Math.sign(k);
+    for (let left = Math.abs(k); left;) { n += dir; if (s.includes(n % 12)) left--; }
+    return n;
+  }
+  // A második szólam hangja n alatt: akkordhang alatt akkordhang (terc vagy szext, üresen szóló kvart nélkül), átmenő hang alatt terc
+  function second(n, c) {
+    if (!inChord(n, c)) return stepBy(n, -2, c);
+    let x = n - 3;
+    while (!inChord(x, c) || n - x === 5) x--;
+    return x;
+  }
+  // A harmadik szólamé: az akkord még hiányzó hangja, a második alatt (átmenő hang alatt hallgat)
+  function third(n, c) {
+    if (!inChord(n, c)) return null;
+    const s = second(n, c);
+    let x = s - 3;
+    while (!inChord(x, c) || x % 12 === n % 12 || x % 12 === s % 12) x--;
+    return x;
+  }
+
+  // „név:hossz” lista → [{ what, at, dur }], negyedekben
+  function parse(text, from) {
+    const out = [];
+    let at = from, dur = 1;
+    for (const tok of text.split(/[\s|]+/).filter(Boolean)) {
+      const [what, d] = tok.split(':');
+      if (d) dur = +d;
+      out.push({ what, at, dur });
+      at += dur;
+    }
+    return out;
+  }
+  for (const k in SONGS) {
+    const s = SONGS[k];
+    s.mel = parse(s.notes, -s.up).filter(n => n.what !== '-').map(n => ({ at: n.at, dur: n.dur, n: midiOf(n.what) }));
+    s.chd = parse(s.chords, 0);
+  }
+
+  /* Egy blokk szólamai → [{ at, dur, n, layer, vel }], a dal negyedeiben, C-dúrban */
+  function build(song, B) {
+    const out = [], { bar } = song;
+    const chordAt = at => {
+      const c = song.chd.find(c => at < c.at + c.dur) || song.chd[song.chd.length - 1];
+      return B.swap && at >= B.swap[0] ? { what: B.swap[1], at: B.swap[0], dur: c.at + c.dur - B.swap[0] } : c;
+    };
+    const mel = song.mel.filter(m => m.at >= B.from - (B.pickup ? song.up : 0) && m.at < B.to);
+    const add = (layer, at, dur, n, vel = 1) => out.push({ layer, at, dur: Math.min(dur, B.to - at), n, vel });
+    const accent = at => (((at % bar) + bar) % bar === 0 ? 1 : .86);
+    const eighths = f => { for (let at = B.from; at < B.to; at += .5) f(at, Math.round((at % bar) * 2), chordAt(at).what); };
+    const sounding = at => mel.find(m => at >= m.at && at < m.at + m.dur);
+
+    const LAY = {
+      dallam: () => mel.forEach(m => add('dallam', m.at, m.dur, m.n, accent(m.at))),
+      mely: () => mel.forEach(m => add('mely', m.at, m.dur, m.n - 12, accent(m.at))),
+      oktav: () => mel.forEach(m => add('oktav', m.at, m.dur, m.n + 12, accent(m.at))),
+      masodik: () => mel.forEach(m => add('masodik', m.at, m.dur, second(m.n, chordAt(m.at).what), accent(m.at))),
+      harmadik: () => mel.forEach(m => { const x = third(m.n, chordAt(m.at).what); if (x) add('harmadik', m.at, m.dur, x, accent(m.at)); }),
+      // Nyolcadokra bontva: tercugrásnál átmenő hang, hosszú hangnál akkordfelbontás, máskor a második szólam hangja felel
+      diszitett: () => mel.forEach((m, i) => {
+        const c = chordAt(m.at).what, next = mel[i + 1], gap = next ? next.n - m.n : 0;
+        add('diszitett', m.at, Math.min(m.dur, .5), m.n, accent(m.at));
+        if (m.dur === 1) {
+          const pass = Math.abs(gap) === 3 || Math.abs(gap) === 4 ? stepBy(m.n, Math.sign(gap), c) : null;
+          add('diszitett', m.at + .5, .5, pass !== null && pass !== next.n ? pass : second(m.n, c), .62);
+        } else if (m.dur === 1.5) {
+          add('diszitett', m.at + .5, .5, stepBy(m.n, 1, c), .62);
+          add('diszitett', m.at + 1, .5, m.n, .8);
+        } else if (m.dur >= 2) {
+          for (let k = 1; k < m.dur * 2; k++) {
+            const at = m.at + k / 2, cc = chordAt(at).what, dn = tones(cc, m.n - 14, m.n - 1).reverse(), up = tones(cc, m.n + 1, m.n + 14);
+            const j = [0, -1, -2, -1, 0, 1, 2, 1][k % 8];
+            add('diszitett', at, .5, j ? (j < 0 ? dn[-j - 1] : up[j - 1]) : m.n, j ? .62 : .8);
+          }
+        }
+      }),
+      // Futó nyolcadok: hullám az akkord hangjain; fent: a mélyre került dallam fölött, lefelé induló hullám
+      futo: () => eighths((at, k, c) => add('futo', at, .5, tones(c, 60, 84)[(bar === 3 ? [0, 1, 2, 3, 2, 1] : [0, 2, 1, 2, 0, 2, 1, 2])[k]], k % 2 ? .8 : 1)),
+      fent: () => eighths((at, k, c) => add('fent', at, .5, tones(c, 72, 96)[[4, 3, 2, 3, 4, 2, 3, 1][k]], k % 2 ? .75 : 1)),
+      // A legalább két negyedes hangok második negyedétől felfutó csengés
+      kitolt: () => mel.filter(m => m.dur >= 2).forEach(m => {
+        for (let k = 0; k < (m.dur - 1) * 2; k++) {
+          const at = m.at + 1 + k / 2, up = tones(chordAt(at).what, m.n + 1, m.n + 24);
+          add('kitolt', at, .5, up[[0, 1, 2, 3, 2, 1][k]], 1 - k * .06);
+        }
+      }),
+      basszus: () => accomp('basszus', w => '01'.includes(w)),
+      akkord: () => accomp('akkord', w => '23'.includes(w)),
+      szonyeg: () => song.chd.forEach(c => {
+        for (let at = Math.max(c.at, B.from), end = Math.min(c.at + c.dur, B.to); at < end;) {
+          const cc = chordAt(at), next = B.swap && at < B.swap[0] ? Math.min(end, B.swap[0]) : end;
+          CHORDS[cc.what].forEach(n => add('szonyeg', at, next - at, midiOf(n)));
+          at = next;
+        }
+      }),
+      csorgo: () => { for (let at = B.from; at < B.to; at++) { add('csorgo', at, .5, 0, at % 2 ? .7 : 1); if (at % 2) add('csorgo', at + .5, .5, 0, .45); } },
+      ellen: () => {
+        const v = counter(song, B, chordAt, sounding);
+        v.forEach(e => add('ellen', e.at, e.dur, e.n, e.pass ? .75 : 1));
+      },
+    };
+    function accomp(layer, wanted) {
+      for (let b0 = B.from; b0 < B.to; b0 += bar) for (const [off, which] of song.pattern) {
+        const at = b0 + off, c = chordAt(at);
+        if (at >= B.to) continue;
+        // Az ütem közben belépő új akkord az alaphangjával kezdődik
+        for (const w of which) if (wanted(w)) add(layer, at, Math.min(bar - off, c.at + c.dur - at), midiOf(CHORDS[c.what][w === '1' && c.at === at ? 0 : +w]));
+      }
+    }
+    B.layers.forEach(l => LAY[l]());
+    return out;
+  }
+
+  /* Ellenszólam: félütemenként (3/4-ben ütemenként) egy akkordhang a dallam alatt. A legsimább utat keresi (dinamikus
+     programozás): lépegessen, lehetőleg a dallammal szemben, ne kettőzze és ne menjen vele párhuzamos kvintben vagy
+     oktávban. A tercugrásokat átmenő hang tölti ki. */
+  function counter(song, B, chordAt, sounding) {
+    const unit = song.bar === 3 ? 3 : 2, slots = [];
+    for (let at = B.from; at < B.to;) {
+      const c = chordAt(at), end = Math.min(B.to, c.at + c.dur, (Math.floor(at / unit + 1e-9) + 1) * unit);
+      slots.push({ at, dur: end - at, c: c.what, m: (sounding(at) || {}).n });
+      at = end;
+    }
+    let paths = null;
+    slots.forEach((s, i) => {
+      const prev = slots[i - 1];
+      const next = tones(s.c, 55, 72).map(n => {
+        const own = (s.m !== undefined && s.m % 12 === n % 12 ? 3 : 0) + (s.m !== undefined && n > s.m - 3 ? 8 : 0) + Math.abs(n - 64) * .06;
+        if (!paths) return { n, cost: own, path: [n] };
+        let best = null;
+        for (const p of paths) {
+          const d = n - p.n, a = Math.abs(d);
+          let cost = p.cost + own + (a === 0 ? 2.5 : a <= 2 ? 0 : a <= 4 ? .8 : a === 5 ? 2.5 : 3 + a * .4);
+          if (s.m !== undefined && prev.m !== undefined && s.m !== prev.m && a) {
+            const iv = (s.m - n) % 12, was = (prev.m - p.n) % 12;
+            if (Math.sign(d) === Math.sign(s.m - prev.m)) cost += (iv === 0 || iv === 7) && iv === was ? 4 : .5;
+          }
+          if (!best || cost < best.cost) best = { n, cost, path: [...p.path, n] };
+        }
+        return best;
+      });
+      paths = next;
+    });
+    const line = paths.reduce((a, b) => (b.cost < a.cost ? b : a)).path, out = [];
+    slots.forEach((s, i) => {
+      const gap = i + 1 < line.length ? line[i + 1] - line[i] : 0, leap = Math.abs(gap) === 3 || Math.abs(gap) === 4;
+      const pass = leap && s.dur >= 2 ? stepBy(line[i], Math.sign(gap), s.c) : null;
+      const cut = pass !== null && pass !== line[i + 1] ? 1 : 0;
+      out.push({ at: s.at, dur: s.dur - cut, n: line[i] });
+      if (cut) out.push({ at: s.at + s.dur - 1, dur: 1, n: pass, pass: true });
+    });
+    return out;
+  }
+
+  // Bevezetők, átvezető és zárás: [mikor (negyed), hossz, hang, szólam]
+  const INTROS = {
+    jingle: [
+      ...[0, 1, 1.5, 2, 3, 3.5, 4, 5, 5.5, 6, 7, 7.5].map(at => [at, .5, 'C4', 'csorgo']),
+      [0, 4, 'C3', 'basszus'], [4, 2, 'C3', 'basszus'], [6, 2, 'G3', 'basszus'],
+      ...['C5', 'G4', 'E5', 'G4', 'G5', 'E5', 'C6', 'G5'].map((n, k) => [4 + k / 2, .5, n, 'kitolt']),
+    ],
+    atvezet: [
+      ...[0, 1, 1.5, 2, 2.5, 3, 3.5].map(at => [at, .5, 'C4', 'csorgo']), [0, 2, 'C3', 'basszus'], [2, 2, 'C3', 'basszus'],
+      ...['G4', 'C5', 'E5', 'G5', 'Bb5', 'G5', 'E5', 'D5'].map((n, k) => [k / 2, .5, n, 'kitolt']),
+      ...CHORDS.C7.map(n => [0, 4, n, 'szonyeg']),
+    ],
+    fenyo: [
+      ...['E6', 'C6', 'G5', 'E5'].map((n, k) => [k * .4, 1, n, 'kitolt']), [0, 2.25, 'C3', 'basszus'],
+      ...CHORDS.C.map(n => [0, 2.25, n, 'szonyeg']),
+    ],
+    vege: [
+      ...['C4', 'G4', 'C5', 'E5', 'G5', 'C6'].map((n, k) => [k * .09, 6, n, k === 5 ? 'dallam' : 'kitolt']), [0, 6, 'C3', 'basszus'],
+      ...CHORDS.C.map(n => [0, 3.5, n, 'szonyeg']),
+    ],
+  };
+
+  /* A teljes zene a jelenet T időpontjaihoz: { vars, notes }, a hangok a jelenet idejében (s), idő szerint:
+     { t, dur, midi, vel, inst, group, layer, v } (v: a variáció) */
+  function score(T) {
+    const out = [], vars = plan(T);
+    for (const v of vars) {
+      const song = SONGS[v.song];
+      let t = v.t;
+      const put = (at, dur, n, layer, vel) => {
+        const L = LAYERS[layer];
+        out.push({ t: t + at * v.beat, dur: dur * v.beat, midi: n + (L.group === 'alap' ? song.low : song.tr), vel: vel * L.vel, inst: L.inst, group: L.group, layer, v });
+      };
+      for (const B of v.blocks) {
+        if (B.intro) {
+          for (const [at, dur, n, layer] of INTROS[B.intro]) put(at, dur, midiOf(n), layer, 1);
+          t += B.len * v.beat;
+        } else {
+          for (const e of build(song, B)) put(e.at - B.from, e.dur, e.n, e.layer, e.vel);
+          t += (B.to - B.from) * v.beat;
+        }
+      }
+    }
+    // A díszek csengője: az éppen szóló akkord három hangja felfutva, az utolsó pont a megérkezéskor
+    T.hung.forEach((h, k) => {
+      const s = SONGS.fenyo, v = vars.find(v => h >= v.t - .01 && h < v.end - .01), B = v.blocks[0], at = B.from + (h - v.t) / v.beat;
+      const c = s.chd.find(c => at < c.at + c.dur - .01), up = tones(c.what.replace('7', ''), 72, 96);          // szeptim nélkül, tisztán
+      for (let i = 0; i < 3; i++) out.push({ t: h - (2 - i) * .085, dur: 1.6, midi: up[Math.min(k, 3) + i] + s.tr, vel: .3 + i * .1, inst: 'harang', group: 'csengo', layer: 'csengo', v });
+    });
+    out.sort((p, q) => p.t - q.t);
+    // Ha ugyanaz a hang ugyanabban a szólamban megint megszólal, az előzőt épp előtte le kell fogni (struck)
+    const last = new Map();
+    for (const e of out) {
+      const key = e.layer + e.midi, p = last.get(key);
+      if (p && e.t - (p.t + p.dur) < .05) { p.again = true; p.dur = Math.min(p.dur, e.t - p.t); }
+      last.set(key, e);
+    }
+    return { vars, notes: out };
+  }
+
+  /* ---- Hangszerek ----
+     Ütött hangok: részhangok, külön lecsengéssel. [arány az alaphanghoz, erősség, lecsengés (s)] */
+  const STRUCK = {
+    harang: { ref: 91, parts: [[1, 1, .8], [2.756, .3, .26], [5.404, .11, .09]] },    // harangjáték: fémlap
+    mely: { ref: 64, parts: [[1, 1, .8], [4, .16, .2], [10, .03, .05]] },              // vibrafonszerű, a mély hangokhoz
+  };
+
+  function struck(ctx, out, spec, f, t, dur, vel, again) {
+    const k = Math.pow(freq(spec.ref) / f, .45);             // a magas hang gyorsabban cseng le, mint a mély
+    // A következő hangnál lefogja a lapot, hogy a szomszédos hangok ne mosódjanak egybe. Ismételt hangnál kicsit
+    // előbb és gyorsan, különben a régi és az új rezgés részben kioltaná egymást, és az új hang halk lenne.
+    const off = Math.max(.05, dur - (again ? .04 : 0)), stop = again ? .013 : .13;
+    for (const [ratio, amp, tau0] of spec.parts) {
+      if (f * ratio > 15000) continue;
+      const o = ctx.createOscillator(), g = ctx.createGain(), tau = tau0 * k, damp = Math.min(tau, stop);
+      o.frequency.value = f * ratio;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(vel * amp, t + .003);
+      g.gain.setTargetAtTime(0, t + .003, tau);
+      g.gain.setTargetAtTime(0, t + off, damp);
+      o.connect(g).connect(out);
+      o.start(t);
+      o.stop(t + Math.min(.01 + tau * 7, off + damp * 7));
+    }
+  }
+
+  function pad(ctx, out, f, t, dur, vel) {
+    const g = ctx.createGain(), lp = ctx.createBiquadFilter(), rise = Math.min(.25, dur * .4);
+    lp.type = 'lowpass';
+    lp.frequency.value = 1100;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(vel, t + rise);
+    g.gain.setTargetAtTime(0, t + dur, .16);
+    for (const cents of [-5, 5]) {
+      const o = ctx.createOscillator();
+      o.type = 'triangle';
+      o.frequency.value = f;
+      o.detune.value = cents;
+      o.connect(lp);
+      o.start(t);
+      o.stop(t + dur + 1.1);
+    }
+    lp.connect(g).connect(out);
+  }
+
+  // Rögzített véletlen: a zaj és a terem minden lejátszáskor ugyanaz
+  function noise(seed) {
+    let s = seed;
+    return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296) * 2 - 1;
+  }
+  const RATTLE = new WeakMap();
+  function rattle(ctx, out, t, vel) {
+    let buf = RATTLE.get(ctx);
+    if (!buf) {
+      buf = ctx.createBuffer(1, Math.round(ctx.sampleRate * .16), ctx.sampleRate);
+      const d = buf.getChannelData(0), rnd = noise(7);
+      // Két egymás utáni koccanás, mint a száncsengő golyói
+      for (let i = 0; i < d.length; i++) { const x = i / ctx.sampleRate; d[i] = rnd() * (Math.exp(-x / .016) + (x > .028 ? .7 * Math.exp(-(x - .028) / .024) : 0)); }
+      RATTLE.set(ctx, buf);
+    }
+    const n = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), g = ctx.createGain();
+    n.buffer = buf;
+    bp.type = 'bandpass';
+    bp.frequency.value = 7800;
+    bp.Q.value = 1.6;
+    g.gain.value = vel;
+    n.connect(bp).connect(g).connect(out);
+    n.start(t);
+  }
+
+  function play(ctx, out, e, t) {
+    const f = freq(e.midi);
+    if (e.inst === 'szonyeg') pad(ctx, out, f, t, e.dur, e.vel);
+    else if (e.inst === 'csorgo') rattle(ctx, out, t, e.vel);
+    else struck(ctx, out, STRUCK[e.inst], f, t, e.dur, e.vel, e.again);
+  }
+
+  /* A terem: közvetlen hang + visszhang (kiszámolt, lecsengő zajjal). A visszaadott csomópontra kell játszani. */
+  function room(ctx, dest) {
+    const input = ctx.createGain(), conv = ctx.createConvolver(), wet = ctx.createGain();
+    const len = Math.round(ctx.sampleRate * 1.9), buf = ctx.createBuffer(2, len, ctx.sampleRate), rnd = noise(20261222);
+    for (let c = 0; c < 2; c++) {
+      const d = buf.getChannelData(c);
+      let low = 0;
+      for (let i = 0; i < len; i++) {
+        const p = i / len;
+        low += (rnd() - low) * (.55 - .4 * p);               // a visszhang vége egyre tompább
+        d[i] = low * Math.pow(1 - p, 2) * Math.exp(-4.2 * p);
+      }
+    }
+    conv.buffer = buf;
+    input.gain.value = .16;
+    wet.gain.value = .5;
+    input.connect(dest);
+    input.connect(conv).connect(wet).connect(dest);
+    return input;
+  }
+
+  /* Lejátszó. Az AudioContext az első wake() híváskor jön létre: annak kattintásból kell jönnie, előtte a böngésző nem
+     enged hangot. A hangokat AHEAD másodperccel előre ütemezi: a feed()-et ennél sűrűbben kell hívni. */
+  const AHEAD = 1.4;
+  function player() {
+    let ctx = null, master = null, hall = null, gain = 1, run = null;
+    const keys = new Map();                                  // strike(): hangonként az utolsó ütés
+    // a jelenet ideje, amelyet éppen hallani (a hangkártya késését is számolva)
+    const position = () => ctx.currentTime - (ctx.outputLatency || 0) - run.t0;
+    function feed() {
+      while (run && run.next < run.notes.length && run.t0 + run.notes[run.next].t < ctx.currentTime + AHEAD) {
+        const e = run.notes[run.next++];
+        play(ctx, run.out, e, Math.max(ctx.currentTime, run.t0 + e.t));
+      }
+    }
+    // Elhalkítja és leválasztja, ami szól: a már beütemezett hangok így némán futnak ki
+    function halt() {
+      if (!run) return;
+      const g = run.out;
+      g.gain.setTargetAtTime(0, ctx.currentTime, .02);
+      setTimeout(() => g.disconnect(), 200);
+      run = null;
+    }
+    function wake() {
+      if (!ctx) {
+        ctx = new (window.AudioContext || window.webkitAudioContext)();
+        master = ctx.createGain();
+        master.gain.value = gain;
+        master.connect(ctx.destination);
+        hall = room(ctx, master);
+      }
+      if (ctx.state !== 'running') ctx.resume();
+    }
+    return {
+      position, feed, halt, wake,
+      get on() { return !!run; },
+      get ready() { return !!ctx && ctx.state === 'running'; },
+      // Egyetlen harangjátékhang azonnal, a zenétől függetlenül, dur másodpercig; ugyanannak a hangnak az előző ütését lefogja
+      strike(midi, dur, vel) {
+        wake();
+        const t = ctx.currentTime + .005, out = ctx.createGain(), old = keys.get(midi);
+        if (old) old.gain.setTargetAtTime(0, t - .005, .004);
+        out.connect(hall);
+        keys.set(midi, out);
+        play(ctx, out, { inst: 'harang', midi, dur, vel }, t);
+        setTimeout(() => { out.disconnect(); if (keys.get(midi) === out) keys.delete(midi); }, 1000 * dur + 2000);
+      },
+      volume(v) { gain = v; if (master) master.gain.setTargetAtTime(v, ctx.currentTime, .02); },
+      // A notes hangjai (idő szerint) a from időponttól
+      start(notes, from) {
+        halt();
+        run = { notes, next: 0, out: ctx.createGain(), t0: ctx.currentTime - (ctx.outputLatency || 0) - from };
+        run.out.connect(hall);
+        while (run.next < notes.length && notes[run.next].t < from - .01) {
+          // A már megkezdett, hosszan szóló alap innen folytatódik
+          const e = notes[run.next++], left = e.t + e.dur - from;
+          if (e.inst === 'szonyeg' && left > .3) play(ctx, run.out, { ...e, dur: left }, ctx.currentTime);
+        }
+        feed();
+      },
+    };
+  }
+
+  return { SONGS, score, play, room, player };
+})();
 </script>
 <script>
 (() => {
@@ -2986,9 +3487,11 @@
     return [CAM.pos[0] + dx * l, CAM.pos[1] + dy * l, z];
   }
   // a kép méretétől függ (a séta vége és a kamera): átméretezéskor a planFinale() után hívjuk
+  const DO = 72 + Zene.SONGS.fenyo.tr;                // a manók dó hangja: az Ó, fenyő alaphangja, így a záróakkordjához is illik
   function planEpilogue() {
     const row = [...PLAY].sort((p, q) => WALK.get(p).x1 - WALK.get(q).x1), hF = PINE.h0 * EPI.grow;      // a vonalon balról jobbra
     PINE.T.x = PINE.x1; PINE.T.z = PINE.z1; PINE.T.h = hF;             // a következő festés visszaállítja
+    row.forEach((g, k) => { g.tone = DO + [0, 2, 4, 5, 7][k]; });     // kattintásra balról jobbra dó, ré, mi, fá, szó
     ORNS.forEach((o, k) => {
       o.g = row[k]; o.key = '';
       const ci = o.g.climber, F = FLAT[ci], { cb, low } = ACTS[ci];
@@ -3249,13 +3752,37 @@
   let coda = null;                                   // a jelenet vége után meddig megy még, ha közben rákattintottak egy manóra
   const stopAt = () => coda ?? END_TIME + CODA_T;
   const rewind = () => { coda = null; for (const g of PLAY) g.poke = undefined; };
+
+  /* ---------- zene ----------
+   * A Zene blokk zenéje a jelenet időpontjaihoz igazítva. Alapból néma (a jelenet magától indul, a böngésző viszont csak
+   * kattintás után enged hangot), a hanggomb kapcsolja. Amíg szól, a jelenet ideje a hang órájához igazodik: apró
+   * eltérésnél simán, nagynál ugorva. A hangokat a loop() ütemezi; ha a jelenet áll vagy nem látszik, a zene elhallgat,
+   * és onnan folytatódik, ahol a jelenet tart. */
+  const sound = Zene.player(), SOUND_TAIL = 5;       // a záróakkord a jelenet vége után még ennyi ideig cseng (s)
+  let soundOn = false, notes = null;
+  sound.volume(0.6);
+  function followSound(t, raw) {                     // a jelenet következő időpontja, ha szól a zene; különben null
+    if (!soundOn || !sound.ready || t > END_TIME + SOUND_TAIL) { sound.halt(); return null; }
+    if (raw > 1) sound.halt();                       // hosszú kihagyás után nem a kimaradt hangok szólnak egyszerre
+    if (!sound.on) {
+      notes = notes || Zene.score({ fades: [FADE_AT, ...ACTS.map(a => a.start + a.fin.len)], hung: ORNS.map(o => o.hung), end: END_TIME }).notes;
+      sound.start(notes, t);
+      return null;
+    }
+    sound.feed();
+    const next = t + raw, drift = sound.position() - next;
+    return Math.max(t, Math.abs(drift) < 0.2 ? next + drift * 0.1 : sound.position());
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) sound.halt(); });
+
   function loop(now) {
     requestAnimationFrame(loop);                     // előre ütemezve: egy hibás képkocka se állítsa le
     const raw = (now - last) / 1000, dt = Math.min(0.05, raw);
     last = now;
+    if (!playing) sound.halt();
     if (playing && W) {                              // az első átméretezés (és a séta terve) előtt még nem indul
       const before = time;
-      time = Math.min(stopAt(), time + dt);
+      time = Math.min(stopAt(), followSound(time, raw) ?? time + dt);
       if (quality < 1 && before < FADE_AT && time >= FADE_AT) { quality = 1; speed.n = speed.sum = speed.slow = 0; speed.settle = 1.5; resize(); } else paint(time);
       watchSpeed(raw);
       if (time >= stopAt()) playing = false;                                  // vége: a jelenet megáll
@@ -3268,7 +3795,7 @@
   const seek = document.getElementById('seek'), clock = document.getElementById('clock');
   // a csúszka felolvasott szövege és a gomb neve magyar nyelvi beállítással magyar, egyébként angol
   const hu = /^hu\b/i.test((navigator.languages && navigator.languages[0]) || navigator.language || '');
-  for (const el of [seek, document.getElementById('play')]) el.lang = hu ? 'hu' : 'en';
+  for (const el of [seek, document.getElementById('play'), document.getElementById('sound')]) el.lang = hu ? 'hu' : 'en';
   if (!hu) seek.setAttribute('aria-label', 'Animation progress');
   // egy tizedessel (a végén csak 100); a tizedesjel a böngésző nyelvi beállítása szerinti (vessző vagy pont)
   const percent = (() => {
@@ -3287,7 +3814,7 @@
   seek.addEventListener('input', () => {
     if (scrub === null) { scrub = playing; playing = false; }
     time = clamp(seek.value / 100, 0, 1) * END_TIME;
-    rewind();
+    rewind(); sound.halt();
     needPaint = 2;
     syncBtn(); syncSeek();
   });
@@ -3314,12 +3841,30 @@
   }
   // a végén a gomb elölről indítja a jelenetet
   btn.addEventListener('click', () => {
-    if (ended()) { time = 0; rewind(); pickFinale(); playing = true; } else { playing = !playing; needPaint = 1; }
+    if (ended()) { time = 0; rewind(); sound.halt(); pickFinale(); playing = true; } else { playing = !playing; needPaint = 1; }
     syncBtn();
   });
   syncBtn(); syncSeek();
 
-  // A jelenet vége (100 %) után az a manó, akire rákattintanak vagy rátapintanak, felugrik. Az utolsó ilyen után a
+  // hanggomb: be- és kikapcsolja a zenét; az első kattintás engedélyezi a hangot a böngészőben
+  const soundBtn = document.getElementById('sound');
+  const SPEAKER = '<path d="M1.5 5.7h2.7L8 2.4v11.2L4.2 10.3H1.5z"/>';
+  const ICON_SOUND = `<svg viewBox="0 0 16 16" aria-hidden="true">${SPEAKER}<path d="M10.2 5.6a3.4 3.4 0 0 1 0 4.8M12.2 3.6a6.2 6.2 0 0 1 0 8.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
+  const ICON_MUTE = `<svg viewBox="0 0 16 16" aria-hidden="true">${SPEAKER}<path d="M10.6 6l4 4M14.6 6l-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
+  function syncSound() {
+    soundBtn.innerHTML = soundOn ? ICON_SOUND : ICON_MUTE;
+    soundBtn.setAttribute('aria-pressed', soundOn);
+    soundBtn.setAttribute('aria-label', hu ? 'Zene' : 'Music');
+    soundBtn.title = hu ? (soundOn ? 'Zene kikapcsolása' : 'Zene bekapcsolása') : (soundOn ? 'Turn music off' : 'Turn music on');
+  }
+  soundBtn.addEventListener('click', () => {
+    soundOn = !soundOn;
+    if (soundOn) sound.wake(); else sound.halt();
+    syncSound();
+  });
+  if (window.AudioContext || window.webkitAudioContext) syncSound(); else soundBtn.remove();
+
+  // A jelenet vége (100 %) után az a manó, akire rákattintanak vagy rátapintanak, felugrik, és ha a zene be van kapcsolva, megszólal a hangja. Az utolsó ilyen után a
   // jelenet még CODA_T ideig megy (csökkentett mozgásnál csak az ugrás idejéig), akkor is, ha már megállt.
   // A manó téglalapja a képen, érintéshez legalább 44 képpont széles; ha több is ott van, a legközelebbi.
   function gnomeAt(e) {
@@ -3335,7 +3880,9 @@
   }
   canvas.addEventListener('click', e => {
     const g = gnomeAt(e);
-    if (!g || time - g.poke < HOP_T) return;         // aki épp ugrik, az előbb földet ér
+    if (!g) return;
+    if (soundOn) sound.strike(g.tone, HOP_T, 1.4);   // bekapcsolt zenénél minden kattintásra szól, mint a zongorabillentyű, az ugrás idejéig
+    if (time - g.poke < HOP_T) return;               // aki épp ugrik, az előbb földet ér
     coda = Math.max(coda ?? (playing ? END_TIME + CODA_T : 0), time + (reduce ? HOP_T : CODA_T));
     g.poke = time; playing = true;
   });
